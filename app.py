@@ -1,3 +1,4 @@
+from datetime import datetime
 import difflib
 import io
 import json
@@ -17,6 +18,20 @@ from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 
 KEY_FILE = Path(__file__).with_name("api_key.txt")
+
+AKUN_LOGIN = {
+    "admin": "gallaraya2026",
+    "guru": "123456",
+}
+
+
+def deteksi_periode_otomatis(tanggal: datetime | None = None) -> tuple[str, str]:
+    sekarang = tanggal or datetime.now()
+    tahun = sekarang.year
+    bulan = sekarang.month
+    if bulan >= 7:
+        return f"{tahun}/{tahun + 1}", "1 (Ganjil)"
+    return f"{tahun - 1}/{tahun}", "2 (Genap)"
 
 
 def muat_api_key_tersimpan() -> str:
@@ -247,6 +262,210 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+if "sudah_login" not in st.session_state:
+    st.session_state["sudah_login"] = False
+if "user_aktif" not in st.session_state:
+    st.session_state["user_aktif"] = ""
+if "api_key_input" not in st.session_state:
+    st.session_state["api_key_input"] = muat_api_key_tersimpan()
+if "hasil_evaluasi_tersimpan" not in st.session_state:
+    st.session_state["hasil_evaluasi_tersimpan"] = []
+
+
+def tampilkan_halaman_login():
+    st.markdown("""
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+        html, body, [data-testid="stAppViewContainer"] {
+            font-family: 'Plus Jakarta Sans', sans-serif !important;
+            background:
+                radial-gradient(circle at 18% 35%, rgba(163, 230, 53, 0.22) 0%, transparent 28%),
+                radial-gradient(circle at 85% 78%, rgba(52, 211, 153, 0.24) 0%, transparent 32%),
+                linear-gradient(135deg, #067655 0%, #0E8A68 50%, #055E43 100%) !important;
+        }
+
+        [data-testid="stHeader"],
+        [data-testid="stToolbar"],
+        .stAppDeployButton,
+        #MainMenu,
+        section[data-testid="stSidebar"] {
+            display: none !important;
+        }
+
+        .block-container {
+            padding-top: 2.5rem !important;
+            padding-bottom: 2rem !important;
+            max-width: 1100px !important;
+        }
+
+        div[data-testid="stForm"] {
+            background-color: #FFFFFF !important;
+            border-radius: 18px !important;
+            padding: 32px 30px 26px 30px !important;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.22) !important;
+            border: 1px solid rgba(255, 255, 255, 0.85) !important;
+        }
+
+        .login-logo {
+            text-align: center;
+            margin-bottom: 10px;
+        }
+        .login-badge-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 52px;
+            height: 52px;
+            border-radius: 14px;
+            background: linear-gradient(135deg, #06B6D4 0%, #067655 100%);
+            color: #FFFFFF;
+            font-size: 26px;
+            font-weight: 800;
+            box-shadow: 0 6px 14px rgba(6, 118, 85, 0.25);
+        }
+        .login-brand-text {
+            font-size: 18px;
+            font-weight: 800;
+            color: #0891B2;
+            letter-spacing: 0.5px;
+            margin-left: 8px;
+            vertical-align: middle;
+        }
+        .login-heading {
+            font-size: 21px;
+            font-weight: 800;
+            color: #0F172A;
+            margin: 12px 0 2px 0;
+            text-align: left;
+        }
+        .login-sub {
+            font-size: 12.5px;
+            color: #64748B;
+            margin: 0 0 18px 0;
+            text-align: left;
+        }
+
+        div[data-testid="stForm"] label p {
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            color: #1E293B !important;
+        }
+
+        div[data-testid="stForm"] input {
+            background-color: #EEF4FF !important;
+            color: #0F172A !important;
+            border: 1.5px solid #CBD5E1 !important;
+            border-radius: 999px !important;
+            padding: 10px 16px !important;
+            font-size: 14px !important;
+        }
+        div[data-testid="stForm"] input:focus {
+            border-color: #067655 !important;
+            box-shadow: 0 0 0 3px rgba(6, 118, 85, 0.15) !important;
+        }
+
+        div[data-testid="stFormSubmitButton"] button {
+            background-color: #067655 !important;
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+            font-size: 14px !important;
+            border-radius: 999px !important;
+            padding: 10px 20px !important;
+            border: none !important;
+            margin-top: 6px !important;
+            box-shadow: 0 6px 14px rgba(6, 118, 85, 0.28) !important;
+        }
+        div[data-testid="stFormSubmitButton"] button:hover {
+            background-color: #055E43 !important;
+        }
+
+        .login-divider {
+            display: flex;
+            align-items: center;
+            text-align: center;
+            color: #94A3B8;
+            font-size: 12px;
+            margin: 16px 0 14px 0;
+        }
+        .login-divider::before,
+        .login-divider::after {
+            content: '';
+            flex: 1;
+            border-bottom: 1px solid #E2E8F0;
+        }
+        .login-divider span {
+            padding: 0 12px;
+        }
+
+        .login-info-box {
+            background-color: #EFF6FF;
+            border: 1px solid #93C5FD;
+            border-radius: 12px;
+            padding: 12px 14px;
+            font-size: 12px;
+            color: #1D4ED8;
+            line-height: 1.5;
+            margin-bottom: 14px;
+        }
+        .login-footer {
+            text-align: center;
+            font-size: 11.5px;
+            color: #64748B;
+            margin-top: 14px;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    _, col_tengah, _ = st.columns([1.15, 1.3, 1.15])
+    with col_tengah:
+        with st.form("form_login_madrasah"):
+            st.markdown(
+                """
+                <div class="login-logo">
+                    <span class="login-badge-icon">📝</span>
+                    <span class="login-brand-text">PEMERIKSA SOAL</span>
+                </div>
+                <div class="login-heading">Masuk Ke Sistem Koreksi</div>
+                <div class="login-sub">PONPES AR-RAHMAN DDI GALLA RAYA · Kec. Mandalle</div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            username_in = st.text_input("Email / Username", placeholder="Masukkan username (contoh: admin)")
+            password_in = st.text_input("Kata Sandi", type="password", placeholder="Masukkan kata sandi")
+
+            klik_masuk = st.form_submit_button("↪ Masuk", use_container_width=True)
+
+            st.markdown(
+                """
+                <div class="login-divider"><span>atau</span></div>
+                <div class="login-info-box">
+                    ℹ️ Gunakan akun guru/operator madrasah untuk mengakses pemeriksaan lembar jawaban otomatis (DOCX, PDF, Gambar) dan rekap nilai Excel.<br>
+                    <strong>Default login:</strong> Username <code>admin</code> · Sandi <code>gallaraya2026</code>
+                </div>
+                <div class="login-footer">© 2026 PONPES AR-RAHMAN DDI GALLA RAYA</div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            if klik_masuk:
+                u_clean = username_in.strip().lower()
+                if u_clean in AKUN_LOGIN and AKUN_LOGIN[u_clean] == password_in:
+                    st.session_state["sudah_login"] = True
+                    st.session_state["user_aktif"] = username_in.strip().upper()
+                    st.rerun()
+                else:
+                    st.error("Username atau kata sandi tidak sesuai.")
+
+
+if not st.session_state["sudah_login"]:
+    tampilkan_halaman_login()
+    st.stop()
+
+# ==============================================================================
+# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN)
+# ==============================================================================
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
@@ -259,7 +478,18 @@ st.markdown("""
         background-color: #F4F7F6 !important;
     }
 
-section[data-testid="stSidebar"] {
+    /* Sembunyikan toolbar bawaan Streamlit di pojok kanan atas */
+    [data-testid="stHeader"],
+    [data-testid="stToolbar"],
+    .stAppDeployButton,
+    #MainMenu {
+        visibility: hidden !important;
+        height: 0px !important;
+        position: fixed !important;
+    }
+
+    /* Sidebar hijau + kotak input hijau tua agar teks putih terbaca jelas */
+    section[data-testid="stSidebar"] {
         background: linear-gradient(180deg, #0E8A68 0%, #065F46 100%) !important;
         border-right: 1px solid #064E3B;
     }
@@ -270,8 +500,6 @@ section[data-testid="stSidebar"] {
     section[data-testid="stSidebar"] h3 {
         color: #FFFFFF !important;
     }
-
-    /* Kotak selectbox, input, dan dropdown di sidebar */
     section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
     section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
     section[data-testid="stSidebar"] input,
@@ -281,18 +509,23 @@ section[data-testid="stSidebar"] {
         border: 1.5px solid #6EE7B7 !important;
         border-radius: 8px !important;
     }
-
-    /* Teks nilai terpilih di dalam selectbox sidebar */
     section[data-testid="stSidebar"] div[data-baseweb="select"] span,
     section[data-testid="stSidebar"] div[data-baseweb="select"] div {
         color: #FFFFFF !important;
     }
-
     section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
         fill: #FFFFFF !important;
     }
+    section[data-testid="stSidebar"] button {
+        background-color: #044E3A !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #6EE7B7 !important;
+    }
+    section[data-testid="stSidebar"] button:hover {
+        background-color: #DC2626 !important;
+        border-color: #FCA5A5 !important;
+    }
 
-    /* Menu pilihan dropdown saat dibuka */
     ul[data-baseweb="menu"] {
         background-color: #044E3A !important;
         border: 1px solid #6EE7B7 !important;
@@ -306,13 +539,14 @@ section[data-testid="stSidebar"] {
     }
 
     .sidebar-periode {
-        background: rgba(255, 255, 255, 0.15);
-        border: 1px solid rgba(255, 255, 255, 0.25);
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.28);
         border-radius: 10px;
         padding: 10px 12px;
         margin-bottom: 14px;
         font-size: 12px;
         line-height: 1.5;
+        color: #FFFFFF;
     }
 
     .topbar-box {
@@ -495,18 +729,38 @@ section[data-testid="stSidebar"] {
 </style>
 """, unsafe_allow_html=True)
 
-if "api_key_input" not in st.session_state:
-    st.session_state["api_key_input"] = muat_api_key_tersimpan()
-if "hasil_evaluasi_tersimpan" not in st.session_state:
-    st.session_state["hasil_evaluasi_tersimpan"] = []
+ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
 
 with st.sidebar:
     st.markdown("### PEMERIKSA SOAL")
+
+    mode_periode = st.selectbox(
+        "Mode Tahun & Semester:",
+        options=["Otomatis", "Manual"],
+        index=0,
+    )
+
+    if mode_periode == "Manual":
+        tahun_ajaran_aktif = st.selectbox(
+            "Tahun Ajaran:",
+            options=["2025/2026", "2026/2027", "2027/2028", "2028/2029"],
+            index=1 if ta_otomatis == "2026/2027" else 0,
+        )
+        semester_aktif = st.selectbox(
+            "Semester:",
+            options=["1 (Ganjil)", "2 (Genap)"],
+            index=0 if "1" in sem_otomatis else 1,
+        )
+    else:
+        tahun_ajaran_aktif = ta_otomatis
+        semester_aktif = sem_otomatis
+
     st.markdown(
-        """
+        f"""
         <div class="sidebar-periode">
-            <strong>Tahun Ajaran:</strong> 2026/2027<br>
-            <strong>Semester:</strong> 1 (Ganjil)<br>
+            <strong>Pengguna:</strong> {st.session_state["user_aktif"]}<br>
+            <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
+            <strong>Semester:</strong> {semester_aktif}<br>
             <strong>Lembaga:</strong> PONPES AR-RAHMAN DDI GALLA RAYA
         </div>
         """,
@@ -555,11 +809,17 @@ with st.sidebar:
         model_name = "gemini-2.5-flash"
         toleransi_mode = "Manual"
 
+    st.markdown("---")
+    if st.button("🚪 Keluar (Logout)", use_container_width=True):
+        st.session_state["sudah_login"] = False
+        st.session_state["user_aktif"] = ""
+        st.rerun()
+
 st.markdown(
     f"""
     <div class="topbar-box">
         <div class="topbar-brand">📝 ASISTEN KOREKSI & REKAP NILAI</div>
-        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan}</div>
+        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan} · {tahun_ajaran_aktif} ({semester_aktif})</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -603,8 +863,8 @@ st.markdown(
                 <span class="banner-meta-val">{kelas_pilihan}</span>
             </div>
             <div>
-                <span class="banner-meta-label">BENTUK SOAL</span>
-                <span class="banner-meta-val">{bentuk_soal}</span>
+                <span class="banner-meta-label">TAHUN & SEMESTER</span>
+                <span class="banner-meta-val">{tahun_ajaran_aktif} · {semester_aktif}</span>
             </div>
             <div>
                 <span class="banner-meta-label">FORMAT DIDUKUNG</span>
@@ -1009,7 +1269,7 @@ if "AI" in sumber_jawaban:
             )
 
         prompt = f"""
-Anda adalah guru pemeriksa lembar jawaban di PONPES AR-RAHMAN DDI GALLA RAYA (Kelas {kelas_pilihan} - {bentuk_soal}).
+Anda adalah guru pemeriksa lembar jawaban di PONPES AR-RAHMAN DDI GALLA RAYA (Kelas {kelas_pilihan} - {bentuk_soal}, {tahun_ajaran_aktif} {semester_aktif}).
 {instruksi_multi}
 {instruksi_filter}
 {instruksi_absen}
@@ -1304,7 +1564,7 @@ if hasil_list:
         st.download_button(
             label="📥 Unduh Rekapitulasi Excel (.XLSX)",
             data=excel_bytes,
-            file_name=f"Rekap_Nilai_{kelas_pilihan.replace(' ', '_')}.xlsx",
+            file_name=f"Rekap_Nilai_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
         )
