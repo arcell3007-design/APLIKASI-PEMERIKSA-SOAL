@@ -102,14 +102,19 @@ def normalisasi_teks(teks: str) -> str:
     return re.sub(r"[^a-z0-9\s]", "", (teks or "").lower()).strip()
 
 
+def bersihkan_nis(nis_val: str) -> str:
+    s = (nis_val or "").strip().strip("'\"")
+    if not s or s == "-":
+        return "-"
+    if re.search(r"[a-zA-Z]{3,}", s):
+        return "-"
+    angka = re.sub(r"\D", "", s)
+    return angka if len(angka) >= 5 else "-"
+
+
 def parse_absen_dari_teks(teks_absen: str) -> list[dict[str, str]]:
     """
     Membaca baris absen yang memuat nama dan opsional NIS/NISN.
-    Mendukung format:
-    - 1. | Muhammad Arya Dwi Anugrah | 0087362329
-    - 1. Khanza Az Zohra | 1234567890
-    - Khanza Az Zohra - 0081234567
-    - 1234567890 : Khanza Az Zohra
     """
     if not teks_absen or not teks_absen.strip():
         return []
@@ -168,9 +173,8 @@ def parse_absen_dari_teks(teks_absen: str) -> list[dict[str, str]]:
             and norm_cek not in kata_header
             and not any(k in norm_cek for k in ("pondok pesantren", "galla raya", "akreditasi", "daftar hadir", "sumatif", "tahun pelajaran", "jl pendidikan"))
         ):
-            # Jika baris berasal dari tabel PDF yang punya NISN atau memang daftar nama eksplisit
             if nis or "|" in baris_raw or re.match(r"^\d{1,2}[\.\)]\s+[A-Za-z]", baris):
-                hasil.append({"nama": nama_bersih, "nis": nis or "-"})
+                hasil.append({"nama": nama_bersih, "nis": bersihkan_nis(nis)})
 
     return hasil
 
@@ -188,7 +192,6 @@ def ekstrak_absen_dari_pdf_terpadu(
     if len(reader.pages) == 0:
         return []
 
-    # Cek maksimal 2 halaman pertama untuk daftar hadir
     batas_hal = min(2, len(reader.pages))
     teks_awal = []
     for idx in range(batas_hal):
@@ -202,7 +205,6 @@ def ekstrak_absen_dari_pdf_terpadu(
         if len(hasil_teks) >= 3:
             return hasil_teks
 
-    # Jika PDF berupa hasil scan (tidak ada lapisan teks), gunakan Gemini pada halaman 1
     if client is not None:
         writer = pypdf.PdfWriter()
         writer.add_page(reader.pages[0])
@@ -240,7 +242,7 @@ def ekstrak_absen_dari_pdf_terpadu(
             parsed = resp.parsed if resp.parsed is not None else DaftarAbsenAI.model_validate(json.loads(resp.text))
             if parsed.ada_daftar_hadir and parsed.siswa:
                 return [
-                    {"nama": s.nama.strip(), "nis": (s.nis_nisn or "-").strip() or "-"}
+                    {"nama": s.nama.strip(), "nis": bersihkan_nis(s.nis_nisn)}
                     for s in parsed.siswa
                     if s.nama and s.nama.strip()
                 ]
@@ -286,7 +288,7 @@ def muat_data_absen_file(file_absen_obj) -> list[dict[str, str]]:
                     if kol_nis is not None:
                         nis_raw = str(row[kol_nis]).strip()
                         if nis_raw and nis_raw.lower() != "nan":
-                            nis_val = nis_raw
+                            nis_val = bersihkan_nis(nis_raw)
                     data_terkumpul.append({"nama": nm, "nis": nis_val})
             else:
                 teks_baris = []
@@ -315,8 +317,8 @@ def muat_data_absen_file(file_absen_obj) -> list[dict[str, str]]:
                     nm = str(row[kol_nama]).strip()
                     if not nm or nm.lower() in ("nama", "nama siswa", "nama peserta"):
                         continue
-                    nis_val = str(row[kol_nis]).strip() if kol_nis is not None else "-"
-                    hasil_csv.append({"nama": nm, "nis": nis_val or "-"})
+                    nis_val = bersihkan_nis(str(row[kol_nis])) if kol_nis is not None else "-"
+                    hasil_csv.append({"nama": nm, "nis": nis_val})
                 if hasil_csv:
                     return hasil_csv
         except Exception:
@@ -341,13 +343,14 @@ def gabungkan_daftar_absen(*sumber_lists: list[dict[str, str]]) -> list[dict[str
             k_norm = normalisasi_teks(item.get("nama", ""))
             if not k_norm:
                 continue
+            nis_item = bersihkan_nis(item.get("nis", "-"))
             if k_norm in kunci_dilihat:
                 for g in gabungan:
-                    if normalisasi_teks(g["nama"]) == k_norm and (g["nis"] in ("", "-")) and (item.get("nis") not in ("", "-")):
-                        g["nis"] = item["nis"]
+                    if normalisasi_teks(g["nama"]) == k_norm and (g["nis"] in ("", "-")) and (nis_item != "-"):
+                        g["nis"] = nis_item
                 continue
             kunci_dilihat.add(k_norm)
-            gabungan.append({"nama": item["nama"], "nis": item.get("nis") or "-"})
+            gabungan.append({"nama": item["nama"], "nis": nis_item})
 
     return gabungan
 
@@ -394,7 +397,7 @@ def cocokkan_ke_absen_lengkap(
     Mencocokkan nama/NIS hasil pembacaan lembar jawaban ke daftar hadir resmi.
     Mengembalikan (nama_resmi, nis_resmi, index_absen).
     """
-    nis_bersih_awal = (nis_terbaca or "-").strip() or "-"
+    nis_bersih_awal = bersihkan_nis(nis_terbaca)
     if not daftar_absen_lengkap:
         return nama_terbaca, nis_bersih_awal, 9999
 
@@ -405,7 +408,7 @@ def cocokkan_ke_absen_lengkap(
         for idx, item in enumerate(daftar_absen_lengkap):
             nis_absen_angka = re.sub(r"\D", "", item.get("nis", ""))
             if nis_absen_angka and nis_absen_angka == nis_angka_awal:
-                return item["nama"], item.get("nis") or nis_bersih_awal, idx
+                return item["nama"], bersihkan_nis(item.get("nis") or nis_bersih_awal), idx
 
     if not nama_clean or nama_clean == "tidak tercantum":
         return nama_terbaca, nis_bersih_awal, 9999
@@ -421,8 +424,9 @@ def cocokkan_ke_absen_lengkap(
         if not absen_clean:
             continue
         if absen_clean == nama_clean or absen_clean in nama_clean or nama_clean in absen_clean:
-            nis_final = item.get("nis") if (item.get("nis") and item.get("nis") != "-") else nis_bersih_awal
-            return absen_nama, nis_final or "-", idx
+            nis_absen = bersihkan_nis(item.get("nis", "-"))
+            nis_final = nis_absen if nis_absen != "-" else nis_bersih_awal
+            return absen_nama, nis_final, idx
 
         skor_seq = difflib.SequenceMatcher(None, nama_clean, absen_clean).ratio()
         token_absen = set(absen_clean.split())
@@ -441,8 +445,9 @@ def cocokkan_ke_absen_lengkap(
             best_item = item
 
     if best_score >= 0.65 and best_item is not None:
-        nis_final = best_item.get("nis") if (best_item.get("nis") and best_item.get("nis") != "-") else nis_bersih_awal
-        return best_item["nama"], nis_final or "-", best_idx
+        nis_absen = bersihkan_nis(best_item.get("nis", "-"))
+        nis_final = nis_absen if nis_absen != "-" else nis_bersih_awal
+        return best_item["nama"], nis_final, best_idx
 
     return nama_terbaca, nis_bersih_awal, 9999
 
@@ -625,6 +630,8 @@ if "hasil_evaluasi_tersimpan" not in st.session_state:
     st.session_state["hasil_evaluasi_tersimpan"] = []
 if "absen_terdeteksi_pdf" not in st.session_state:
     st.session_state["absen_terdeteksi_pdf"] = []
+if "daftar_absen_resmi" not in st.session_state:
+    st.session_state["daftar_absen_resmi"] = []
 
 
 def tampilkan_halaman_login():
@@ -1567,7 +1574,6 @@ if "AI" in sumber_jawaban:
                 height=90,
             )
 
-    # Deteksi otomatis daftar hadir dari file lembar jawaban PDF (jika ada lapisan teks)
     absen_otomatis_dari_upload: list[dict[str, str]] = []
     if uploaded_files:
         for f_up in uploaded_files:
@@ -1581,6 +1587,7 @@ if "AI" in sumber_jawaban:
         parse_absen_dari_teks(daftar_absen_input),
         absen_otomatis_dari_upload,
         st.session_state.get("absen_terdeteksi_pdf", []),
+        st.session_state.get("daftar_absen_resmi", []),
     )
     daftar_target_nama = parse_daftar_nama(target_nama_input)
 
@@ -1757,7 +1764,7 @@ ATURAN PENILAIAN:
                 daftar_absen_lengkap=absen_rujukan,
             )
             ev.nama_peserta = nama_final
-            ev.nis_nisn = nis_final
+            ev.nis_nisn = bersihkan_nis(nis_final)
             terfilter.append(ev)
 
         return terfilter
@@ -1773,7 +1780,6 @@ ATURAN PENILAIAN:
 
         client = genai.Client(api_key=active_key)
 
-        # 1. Ekstrak daftar hadir (termasuk jika PDF hasil scan gambar) sebelum memeriksa tiap lembar
         absen_scan_pdf: list[dict[str, str]] = []
         for f in uploaded_files:
             if f.name.lower().endswith(".pdf"):
@@ -1789,6 +1795,7 @@ ATURAN PENILAIAN:
             parse_absen_dari_teks(daftar_absen_input),
             absen_scan_pdf,
         )
+        st.session_state["daftar_absen_resmi"] = daftar_absen_aktif
 
         hasil_batch = []
         tugas_periksa = []
@@ -1903,7 +1910,7 @@ else:
         eval_obj = EvaluasiLembar(
             halaman_kosong=False,
             nama_peserta=nama_siswa_manual.strip() or "Tidak tercantum",
-            nis_nisn=nis_nisn_manual.strip() or "-",
+            nis_nisn=bersihkan_nis(nis_nisn_manual),
             ringkasan_umum=ringkasan_manual.strip() or "Penilaian diinput secara manual.",
             detail_soal=detail_manual,
             total_poin_didapat=tot_didapat,
@@ -1929,6 +1936,13 @@ if hasil_list:
             options=["Sesuai Urutan Absen / Lembar", "Nama Peserta (A - Z)", "Nilai Tertinggi - Terendah"],
         )
 
+    daftar_absen_rekap = gabungkan_daftar_absen(
+        muat_data_absen_file(file_absen),
+        parse_absen_dari_teks(daftar_absen_input),
+        st.session_state.get("absen_terdeteksi_pdf", []),
+        st.session_state.get("daftar_absen_resmi", []),
+    )
+
     rekap_rows = []
     for entry_idx, item_entry in enumerate(hasil_list):
         fname = item_entry["filename"]
@@ -1938,17 +1952,18 @@ if hasil_list:
 
         d = item_entry["data"]
         nama_awal = d.get("nama_peserta", "Tidak tercantum")
-        nis_awal = d.get("nis_nisn", "-") or "-"
+        nis_awal = bersihkan_nis(d.get("nis_nisn", "-"))
 
-        if daftar_absen_lengkap:
-            nama_sinkron, nis_sinkron, _ = cocokkan_ke_absen_lengkap(nama_awal, nis_awal, daftar_absen_lengkap)
+        if daftar_absen_rekap:
+            nama_sinkron, nis_sinkron, _ = cocokkan_ke_absen_lengkap(nama_awal, nis_awal, daftar_absen_rekap)
+            nis_sinkron = bersihkan_nis(nis_sinkron)
             if f"edit_nama_{entry_idx}" not in st.session_state:
                 nama_awal = nama_sinkron
             if f"edit_nis_{entry_idx}" not in st.session_state and nis_sinkron != "-":
                 nis_awal = nis_sinkron
 
         nama_tersimpan_edit = st.session_state.get(f"edit_nama_{entry_idx}", nama_awal)
-        nis_tersimpan_edit = st.session_state.get(f"edit_nis_{entry_idx}", nis_awal)
+        nis_tersimpan_edit = bersihkan_nis(st.session_state.get(f"edit_nis_{entry_idx}", nis_awal))
 
         if kata_cari_nama.strip() and kata_cari_nama.strip().lower() not in nama_tersimpan_edit.lower():
             continue
@@ -1995,11 +2010,12 @@ if hasil_list:
             tot_d = float(edited_df["Poin Didapat"].sum()) if not edited_df.empty else 0.0
             tot_m = float(edited_df["Poin Maks"].sum()) if not edited_df.empty else 0.0
             nilai_bulat = int(round((tot_d / tot_m) * 100)) if tot_m > 0 else 0
-            _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_edit, daftar_absen_lengkap)
+            nis_bersih_final = bersihkan_nis(nis_edit)
+            _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
 
             rekap_rows.append({
                 "_idx_absen": idx_absen,
-                "NIS/NISN": str(nis_edit).strip() or "-",
+                "NIS/NISN": nis_bersih_final,
                 "Nama Peserta": str(nama_edit).upper(),
                 "Total Poin": f"{tot_d:g}/{tot_m:g}",
                 "Nilai (0-100)": nilai_bulat,
@@ -2014,7 +2030,7 @@ if hasil_list:
             df_rekap = df_rekap.sort_values(by="Nama Peserta", ascending=True)
         elif urutkan_berdasarkan == "Nilai Tertinggi - Terendah":
             df_rekap = df_rekap.sort_values(by="Nilai (0-100)", ascending=False)
-        elif daftar_absen_lengkap:
+        elif daftar_absen_rekap:
             df_rekap = df_rekap.sort_values(by="_idx_absen", ascending=True)
 
         df_rekap = df_rekap.drop(columns=["_idx_absen"]).reset_index(drop=True)
