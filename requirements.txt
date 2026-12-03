@@ -1,0 +1,7 @@
+streamlit
+pandas
+pypdf
+google-genai
+openpyxl
+pydantic
+python-docx
