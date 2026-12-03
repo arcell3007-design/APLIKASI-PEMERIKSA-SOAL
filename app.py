@@ -22,6 +22,7 @@ KEY_FILE = Path(__file__).with_name("api_key.txt")
 AKUN_LOGIN = {
     "admin": "gallaraya2026",
     "guru": "123456",
+    "user": "user2026",
 }
 
 
@@ -149,36 +150,87 @@ def rapikan_nama_ke_absen(nama_terbaca: str, daftar_absen: list[str]) -> tuple[s
     return nama_terbaca, 9999
 
 
-def buat_excel_rapi(df: pd.DataFrame, sheet_title: str = "Rekap Nilai") -> bytes:
+def buat_excel_rapi(
+    df: pd.DataFrame,
+    sheet_title: str = "Rekap Nilai",
+    kelas: str = "",
+    tahun_ajaran: str = "",
+    semester: str = "",
+) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = sheet_title[:31] if sheet_title else "Rekap Nilai"
 
+    total_kolom = max(1, len(df.columns))
+    last_col_letter = get_column_letter(total_kolom)
+
+    # Baris 1-3: Kop Madrasah
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    ws["A1"] = "MADRASAH ALIYAH"
+    ws["A1"].font = Font(name="Calibri", size=11, bold=True, color="067655")
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 18
+
+    ws.merge_cells(f"A2:{last_col_letter}2")
+    ws["A2"] = "PONPES AR-RAHMAN DDI GALLA RAYA"
+    ws["A2"].font = Font(name="Calibri", size=14, bold=True, color="0F172A")
+    ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 24
+
+    ws.merge_cells(f"A3:{last_col_letter}3")
+    ws["A3"] = "Jl. Pendidikan Galla Raya, Desa Coppo Tompong, Kec. Mandalle, Kab. Pangkep"
+    ws["A3"].font = Font(name="Calibri", size=10, italic=True, color="475569")
+    ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[3].height = 18
+
+    thick_bottom = Side(border_style="medium", color="067655")
+    for c_idx in range(1, total_kolom + 1):
+        ws.cell(row=3, column=c_idx).border = Border(bottom=thick_bottom)
+
+    # Baris 5-6: Info Kelas & Semester di bagian kiri bawah kop
+    ws.row_dimensions[4].height = 8
+
+    ws["A5"] = "KELAS"
+    ws["A5"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    ws["B5"] = f": {kelas}"
+    ws["B5"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    ws.row_dimensions[5].height = 20
+
+    ws["A6"] = "SEMESTER"
+    ws["A6"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    info_sem_ta = f": {semester} ({tahun_ajaran})" if tahun_ajaran else f": {semester}"
+    ws["B6"] = info_sem_ta
+    ws["B6"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    ws.row_dimensions[6].height = 20
+
+    ws.row_dimensions[7].height = 8
+
+    # Baris 8: Header Tabel Rekap Nilai
+    start_table_row = 8
     headers_upper = [str(col).upper() for col in df.columns]
-    ws.append(headers_upper)
+    for col_idx, h_text in enumerate(headers_upper, start=1):
+        ws.cell(row=start_table_row, column=col_idx, value=h_text)
 
     header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="067655", end_color="067655", fill_type="solid")
     thin_side = Side(border_style="thin", color="CBD5E1")
     cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-    for col_idx in range(1, len(headers_upper) + 1):
-        cell = ws.cell(row=1, column=col_idx)
+    for col_idx in range(1, total_kolom + 1):
+        cell = ws.cell(row=start_table_row, column=col_idx)
         cell.font = header_font
         cell.fill = header_fill
         cell.border = cell_border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    ws.row_dimensions[1].height = 26
+    ws.row_dimensions[start_table_row].height = 26
 
-    for row_tuple in df.itertuples(index=False, name=None):
-        ws.append(list(row_tuple))
-
-    for row_idx in range(2, ws.max_row + 1):
+    # Baris 9 dst: Data Siswa
+    for idx_data, row_tuple in enumerate(df.itertuples(index=False, name=None), start=start_table_row + 1):
         max_lines_in_row = 1
-        for col_idx in range(1, ws.max_column + 1):
-            cell = ws.cell(row=row_idx, column=col_idx)
-            val_str = "" if cell.value is None else str(cell.value)
+        for col_idx, val in enumerate(row_tuple, start=1):
+            cell = ws.cell(row=idx_data, column=col_idx, value=val)
+            val_str = "" if val is None else str(val)
             col_name = headers_upper[col_idx - 1]
 
             if "NILAI" in col_name:
@@ -196,20 +248,20 @@ def buat_excel_rapi(df: pd.DataFrame, sheet_title: str = "Rekap Nilai") -> bytes
             if line_count > max_lines_in_row:
                 max_lines_in_row = line_count
 
-        ws.row_dimensions[row_idx].height = max(22, max_lines_in_row * 18)
+        ws.row_dimensions[idx_data].height = max(22, max_lines_in_row * 18)
 
-    for col_idx in range(1, ws.max_column + 1):
+    for col_idx in range(1, total_kolom + 1):
         col_letter = get_column_letter(col_idx)
         max_len = 0
-        for row_idx in range(1, ws.max_row + 1):
+        for row_idx in range(start_table_row, ws.max_row + 1):
             v = ws.cell(row=row_idx, column=col_idx).value
             v_str = "" if v is None else str(v)
             longest_line = max((len(line) for line in v_str.splitlines()), default=0)
             if longest_line > max_len:
                 max_len = longest_line
-        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 10), 85)
+        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 12), 85)
 
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = f"A{start_table_row + 1}"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -287,10 +339,16 @@ def tampilkan_halaman_login():
 
         [data-testid="stHeader"],
         [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        [data-testid="manage-app-button"],
+        .viewerBadge_container__r5tak,
+        .viewerBadge_link__qRIco,
         .stAppDeployButton,
         #MainMenu,
         section[data-testid="stSidebar"] {
             display: none !important;
+            visibility: hidden !important;
         }
 
         .block-container {
@@ -432,7 +490,7 @@ def tampilkan_halaman_login():
                 unsafe_allow_html=True,
             )
 
-            username_in = st.text_input("Email / Username", placeholder="Masukkan username (contoh: admin)")
+            username_in = st.text_input("Email / Username", placeholder="Masukkan username guru/operator")
             password_in = st.text_input("Kata Sandi", type="password", placeholder="Masukkan kata sandi")
 
             klik_masuk = st.form_submit_button("↪ Masuk", use_container_width=True)
@@ -442,7 +500,7 @@ def tampilkan_halaman_login():
                 <div class="login-divider"><span>atau</span></div>
                 <div class="login-info-box">
                     ℹ️ Gunakan akun guru/operator madrasah untuk mengakses pemeriksaan lembar jawaban otomatis (DOCX, PDF, Gambar) dan rekap nilai Excel.<br>
-                    <strong>Default login:</strong> Username <code>admin</code> · Sandi <code>gallaraya2026</code>
+                    Hubungi admin madrasah jika membutuhkan akun <strong>user</strong> atau reset kata sandi.
                 </div>
                 <div class="login-footer">© 2026 PONPES AR-RAHMAN DDI GALLA RAYA</div>
                 """,
@@ -478,11 +536,26 @@ st.markdown("""
         background-color: #F4F7F6 !important;
     }
 
-    /* Sembunyikan toolbar bawaan Streamlit di pojok kanan atas */
+    /* Pastikan tulisan label & progress di area utama berwarna gelap dan jelas */
+    [data-testid="stAppViewContainer"] label,
+    [data-testid="stAppViewContainer"] .stMarkdown p,
+    [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
+    [data-testid="stAppViewContainer"] .stProgress p {
+        color: #0F172A !important;
+        opacity: 1 !important;
+    }
+
+    /* Sembunyikan toolbar & widget Manage app bawaan Streamlit */
     [data-testid="stHeader"],
     [data-testid="stToolbar"],
+    [data-testid="stDecoration"],
+    [data-testid="stStatusWidget"],
+    [data-testid="manage-app-button"],
+    .viewerBadge_container__r5tak,
+    .viewerBadge_link__qRIco,
     .stAppDeployButton,
     #MainMenu {
+        display: none !important;
         visibility: hidden !important;
         height: 0px !important;
         position: fixed !important;
@@ -497,7 +570,8 @@ st.markdown("""
     section[data-testid="stSidebar"] p,
     section[data-testid="stSidebar"] h1,
     section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3 {
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
         color: #FFFFFF !important;
     }
     section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
@@ -770,7 +844,14 @@ with st.sidebar:
     st.markdown("**Kelas / Sheet:**")
     kelas_pilihan = st.selectbox(
         "Pilih Kelas",
-        options=["X AZ-ZAHRAWI", "X MIA AL-BATTANI", "X IIS", "XI MIA", "XII MIA"],
+        options=[
+            "X Aljazair",
+            "X Azzahrawi",
+            "XI Alfaraby",
+            "XI Alkhawarizmi",
+            "XII Ibnu sina",
+            "XII ALBIRUNI",
+        ],
         label_visibility="collapsed",
     )
 
@@ -1560,7 +1641,13 @@ if hasil_list:
         df_rekap["Nama Peserta"] = df_rekap["Nama Peserta"].fillna("").astype(str).str.upper()
         st.dataframe(df_rekap, use_container_width=True, hide_index=True)
 
-        excel_bytes = buat_excel_rapi(df_rekap, sheet_title=f"Rekap {kelas_pilihan}")
+        excel_bytes = buat_excel_rapi(
+            df_rekap,
+            sheet_title=f"Rekap {kelas_pilihan}",
+            kelas=kelas_pilihan,
+            tahun_ajaran=tahun_ajaran_aktif,
+            semester=semester_aktif,
+        )
         st.download_button(
             label="📥 Unduh Rekapitulasi Excel (.XLSX)",
             data=excel_bytes,
