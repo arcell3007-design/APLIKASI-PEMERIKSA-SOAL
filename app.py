@@ -113,31 +113,20 @@ def bersihkan_nis(nis_val: str) -> str:
 
 
 def parse_absen_dari_teks(teks_absen: str) -> list[dict[str, str]]:
-    """
-    Membaca baris absen yang memuat nama dan opsional NIS/NISN.
-    """
     if not teks_absen or not teks_absen.strip():
         return []
-
-    kata_header = {
-        "no", "nama", "nis", "nisn", "tanda tangan", "nilai", "ket",
-        "keterangan", "jumlah", "rata-rata", "wali kelas", "guru mata pelajaran",
-        "pengawas", "daftar hadir", "kelas", "bidang studi", "hari/tgl",
-    }
 
     hasil: list[dict[str, str]] = []
     for baris_raw in re.split(r"[\r\n;]+", teks_absen):
         baris = baris_raw.strip()
-        if not baris or baris.startswith("[Tabel") or baris.startswith("--- Halaman"):
+        if not baris:
             continue
-
         baris_tanpa_no = re.sub(r"^\d{1,2}[\.\)\-\|\s]+", "", baris).strip()
         if not baris_tanpa_no:
             continue
 
         nis = ""
         nama = baris_tanpa_no
-
         bagian_pipa = [b.strip() for b in re.split(r"[\|\t]+", baris_tanpa_no) if b.strip()]
         if len(bagian_pipa) >= 2:
             kandidat_angka = [
@@ -145,10 +134,7 @@ def parse_absen_dari_teks(teks_absen: str) -> list[dict[str, str]]:
                 for b in bagian_pipa
                 if 5 <= len(re.sub(r"\D", "", b)) <= 20 and not re.search(r"[a-zA-Z]{3,}", b)
             ]
-            kandidat_nama = [
-                b for b in bagian_pipa
-                if re.search(r"[a-zA-Z]{3,}", b) and normalisasi_teks(b) not in kata_header
-            ]
+            kandidat_nama = [b for b in bagian_pipa if re.search(r"[a-zA-Z]{3,}", b)]
             if kandidat_nama:
                 nama = kandidat_nama[0]
             if kandidat_angka:
@@ -164,98 +150,12 @@ def parse_absen_dari_teks(teks_absen: str) -> list[dict[str, str]]:
                     nama = nama_sisa
 
         nama_bersih = re.sub(r"^[\d\.\)\-\|\s]+", "", nama).strip()
-        nama_bersih = re.sub(r"[\|\s]+$", "", nama_bersih).strip()
-        norm_cek = normalisasi_teks(nama_bersih)
-
-        if (
-            nama_bersih
-            and len(norm_cek) >= 3
-            and norm_cek not in kata_header
-            and not any(k in norm_cek for k in ("pondok pesantren", "galla raya", "akreditasi", "daftar hadir", "sumatif", "tahun pelajaran", "jl pendidikan"))
-        ):
-            if nis or "|" in baris_raw or re.match(r"^\d{1,2}[\.\)]\s+[A-Za-z]", baris):
-                hasil.append({"nama": nama_bersih, "nis": bersihkan_nis(nis)})
-
+        if nama_bersih:
+            hasil.append({"nama": nama_bersih, "nis": bersihkan_nis(nis)})
     return hasil
 
 
-def ekstrak_absen_dari_pdf_terpadu(
-    client: genai.Client | None,
-    model_name: str,
-    pdf_bytes: bytes,
-) -> list[dict[str, str]]:
-    """
-    Mendeteksi apakah halaman awal PDF memuat tabel Daftar Hadir (Nama + NIS/NISN).
-    Mencoba ekstraksi teks langsung terlebih dahulu, lalu fallback ke Gemini jika PDF hasil scan gambar.
-    """
-    reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-    if len(reader.pages) == 0:
-        return []
-
-    batas_hal = min(2, len(reader.pages))
-    teks_awal = []
-    for idx in range(batas_hal):
-        t = (reader.pages[idx].extract_text() or "").strip()
-        if t:
-            teks_awal.append(t)
-
-    teks_gabung = "\n".join(teks_awal)
-    if teks_gabung and any(k in teks_gabung.lower() for k in ("daftar hadir", "nisn", "nis")):
-        hasil_teks = parse_absen_dari_teks(teks_gabung)
-        if len(hasil_teks) >= 3:
-            return hasil_teks
-
-    if client is not None:
-        writer = pypdf.PdfWriter()
-        writer.add_page(reader.pages[0])
-        buf = io.BytesIO()
-        writer.write(buf)
-
-        class BarisAbsenAI(BaseModel):
-            nama: str
-            nis_nisn: str = "-"
-
-        class DaftarAbsenAI(BaseModel):
-            ada_daftar_hadir: bool = Field(
-                description="True jika halaman ini adalah lembar Daftar Hadir / Absen Kelas yang berisi daftar nama siswa"
-            )
-            siswa: list[BarisAbsenAI] = Field(default_factory=list)
-
-        prompt_absen = (
-            "Periksa apakah halaman ini merupakan lembar DAFTAR HADIR / ABSEN KELAS. "
-            "Jika ya, ekstrak seluruh daftar nama siswa beserta NIS/NISN-nya secara berurutan. "
-            "Jika ini adalah lembar soal/jawaban siswa (bukan daftar hadir), set ada_daftar_hadir = false."
-        )
-        try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(data=buf.getvalue(), mime_type="application/pdf"),
-                    prompt_absen,
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=DaftarAbsenAI,
-                    temperature=0.0,
-                ),
-            )
-            parsed = resp.parsed if resp.parsed is not None else DaftarAbsenAI.model_validate(json.loads(resp.text))
-            if parsed.ada_daftar_hadir and parsed.siswa:
-                return [
-                    {"nama": s.nama.strip(), "nis": bersihkan_nis(s.nis_nisn)}
-                    for s in parsed.siswa
-                    if s.nama and s.nama.strip()
-                ]
-        except Exception:
-            pass
-
-    return []
-
-
 def muat_data_absen_file(file_absen_obj) -> list[dict[str, str]]:
-    """
-    Mengekstrak daftar absen (nama & NIS/NISN) dari file yang diunggah (.xlsx, .xls, .csv, .docx, .pdf, .txt).
-    """
     if file_absen_obj is None:
         return []
 
@@ -284,11 +184,7 @@ def muat_data_absen_file(file_absen_obj) -> list[dict[str, str]]:
                     nm = str(row[kol_nama]).strip()
                     if not nm or nm.lower() in ("nama", "nama siswa", "nama peserta", "nan"):
                         continue
-                    nis_val = "-"
-                    if kol_nis is not None:
-                        nis_raw = str(row[kol_nis]).strip()
-                        if nis_raw and nis_raw.lower() != "nan":
-                            nis_val = bersihkan_nis(nis_raw)
+                    nis_val = bersihkan_nis(str(row[kol_nis])) if kol_nis is not None else "-"
                     data_terkumpul.append({"nama": nm, "nis": nis_val})
             else:
                 teks_baris = []
@@ -393,10 +289,6 @@ def cocokkan_ke_absen_lengkap(
     nis_terbaca: str,
     daftar_absen_lengkap: list[dict[str, str]],
 ) -> tuple[str, str, int]:
-    """
-    Mencocokkan nama/NIS hasil pembacaan lembar jawaban ke daftar hadir resmi.
-    Mengembalikan (nama_resmi, nis_resmi, index_absen).
-    """
     nis_bersih_awal = bersihkan_nis(nis_terbaca)
     if not daftar_absen_lengkap:
         return nama_terbaca, nis_bersih_awal, 9999
@@ -434,17 +326,17 @@ def cocokkan_ke_absen_lengkap(
         if token_terbaca and token_absen:
             cocok_kata = sum(
                 1 for t1 in token_terbaca
-                if any(difflib.SequenceMatcher(None, t1, t2).ratio() >= 0.75 for t2 in token_absen)
+                if any(difflib.SequenceMatcher(None, t1, t2).ratio() >= 0.72 for t2 in token_absen)
             )
             skor_token = cocok_kata / max(len(token_terbaca), 1)
 
-        skor_gabung = max(skor_seq, (skor_seq * 0.6 + skor_token * 0.4))
+        skor_gabung = max(skor_seq, (skor_seq * 0.55 + skor_token * 0.45))
         if skor_gabung > best_score:
             best_score = skor_gabung
             best_idx = idx
             best_item = item
 
-    if best_score >= 0.65 and best_item is not None:
+    if best_score >= 0.62 and best_item is not None:
         nis_absen = bersihkan_nis(best_item.get("nis", "-"))
         nis_final = nis_absen if nis_absen != "-" else nis_bersih_awal
         return best_item["nama"], nis_final, best_idx
@@ -573,6 +465,19 @@ def buat_excel_rapi(
     return buf.getvalue()
 
 
+class SiswaAbsenAI(BaseModel):
+    no_absen: int = Field(default=0, description="Nomor urut pada daftar hadir")
+    nama_siswa: str = Field(description="Nama lengkap siswa sesuai daftar hadir")
+    nisn: str = Field(default="-", description="Nomor NIS atau NISN siswa (hanya angka, atau '-' jika kosong)")
+
+
+class HasilDeteksiDaftarHadirAI(BaseModel):
+    memiliki_daftar_hadir: bool = Field(
+        description="True jika dokumen/halaman ini memuat tabel atau daftar hadir/absen siswa beserta nama dan/atau NISN"
+    )
+    daftar_siswa: list[SiswaAbsenAI] = Field(default_factory=list)
+
+
 class HasilNomor(BaseModel):
     nomor: int = Field(description="Nomor soal")
     jenis_soal: str = Field(description="Pilihan Ganda atau Essay")
@@ -599,7 +504,7 @@ class EvaluasiLembar(BaseModel):
         description="True jika halaman/dokumen ini adalah lembar daftar hadir saja, halaman kosong, buram total, atau tidak ada jawaban siswa",
     )
     nama_peserta: str = Field(default="Tidak tercantum", description="Nama siswa/peserta pada lembar jawaban ini")
-    nis_nisn: str = Field(default="-", description="NIS atau NISN siswa jika tercantum pada lembar atau daftar hadir, jika tidak ada isi '-'")
+    nis_nisn: str = Field(default="-", description="NIS atau NISN siswa yang dicocokkan dari daftar hadir/NISN, isi '-' jika tidak ada")
     ringkasan_umum: str = Field(description="Ringkasan singkat hasil pemeriksaan siswa ini")
     detail_soal: list[HasilNomor]
     total_poin_didapat: float
@@ -628,10 +533,8 @@ if "api_key_input" not in st.session_state:
     st.session_state["api_key_input"] = muat_api_key_tersimpan()
 if "hasil_evaluasi_tersimpan" not in st.session_state:
     st.session_state["hasil_evaluasi_tersimpan"] = []
-if "absen_terdeteksi_pdf" not in st.session_state:
-    st.session_state["absen_terdeteksi_pdf"] = []
-if "daftar_absen_resmi" not in st.session_state:
-    st.session_state["daftar_absen_resmi"] = []
+if "absen_ai_resmi" not in st.session_state:
+    st.session_state["absen_ai_resmi"] = []
 
 
 def tampilkan_halaman_login():
@@ -1459,7 +1362,7 @@ st.caption(f"Total bobot maksimal ({jumlah_soal} soal): **{total_bobot_diatur:g}
 st.markdown("</div>", unsafe_allow_html=True)
 
 st.markdown('<div class="section-card">', unsafe_allow_html=True)
-st.markdown('<div class="daftar-title">📂 Upload Absen (NIS/NISN), Kunci & Lembar Jawaban Siswa</div>', unsafe_allow_html=True)
+st.markdown('<div class="daftar-title">📂 Upload Lembar Jawaban, Kunci & Deteksi NISN Otomatis oleh AI</div>', unsafe_allow_html=True)
 
 MIME_MAP = {
     "pdf": "application/pdf",
@@ -1556,13 +1459,13 @@ if "AI" in sumber_jawaban:
             label_visibility="collapsed",
         )
         if uploaded_files:
-            st.info(f"**{len(uploaded_files)} file** siap diperiksa (Daftar Hadir di dalam PDF otomatis dideteksi).")
+            st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
 
-    with st.expander("📋 Upload File Absen Terpisah / Tempel Manual (Opsional jika PDF sudah berisi Daftar Hadir)", expanded=False):
+    with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
         with a_col1:
             file_absen = st.file_uploader(
-                "Upload file absen terpisah (XLSX, XLS, CSV, DOCX, PDF, TXT):",
+                "Upload file absen (XLSX, XLS, CSV, DOCX, PDF, TXT):",
                 type=["xlsx", "xls", "csv", "docx", "pdf", "txt"],
                 accept_multiple_files=False,
                 key="uploader_absen",
@@ -1570,33 +1473,23 @@ if "AI" in sumber_jawaban:
         with a_col2:
             daftar_absen_input = st.text_area(
                 "Atau tempel daftar nama & NIS/NISN:",
-                placeholder="1. Muhammad Arya Dwi Anugrah | 0087362329\n2. Ahmad Rifky Rivaldi | 3084011265",
+                placeholder="1. Muhammad Arya Dwi Anugrah | 0087362329",
                 height=90,
             )
-
-    absen_otomatis_dari_upload: list[dict[str, str]] = []
-    if uploaded_files:
-        for f_up in uploaded_files:
-            if f_up.name.lower().endswith(".pdf"):
-                absen_otomatis_dari_upload.extend(
-                    ekstrak_absen_dari_pdf_terpadu(client=None, model_name=model_name, pdf_bytes=f_up.getvalue())
-                )
 
     daftar_absen_lengkap = gabungkan_daftar_absen(
         muat_data_absen_file(file_absen),
         parse_absen_dari_teks(daftar_absen_input),
-        absen_otomatis_dari_upload,
-        st.session_state.get("absen_terdeteksi_pdf", []),
-        st.session_state.get("daftar_absen_resmi", []),
+        st.session_state.get("absen_ai_resmi", []),
     )
     daftar_target_nama = parse_daftar_nama(target_nama_input)
 
     if daftar_absen_lengkap:
-        st.success(f"Daftar Hadir aktif: **{len(daftar_absen_lengkap)} siswa** (Nama & NIS/NISN otomatis diisikan ke rekap Excel).")
-        with st.expander("Lihat preview daftar hadir & NIS/NISN terbaca"):
+        st.success(f"NISN & Daftar Hadir AI aktif: **{len(daftar_absen_lengkap)} siswa** siap diisikan otomatis ke rekap & Excel.")
+        with st.expander("Lihat daftar Nama & NISN hasil deteksi AI"):
             st.dataframe(
                 pd.DataFrame([
-                    {"No. Absen": idx, "NIS/NISN": item["nis"], "Nama Siswa": item["nama"].upper()}
+                    {"No. Absen": idx, "NISN": item["nis"], "Nama Siswa": item["nama"].upper()}
                     for idx, item in enumerate(daftar_absen_lengkap, start=1)
                 ]),
                 use_container_width=True,
@@ -1621,6 +1514,60 @@ if "AI" in sumber_jawaban:
                     raise
                 time.sleep(jeda)
                 jeda *= 2
+
+    def deteksi_nisn_otomatis_ai(client: genai.Client, model: str, pdf_bytes: bytes, nama_file: str) -> list[dict[str, str]]:
+        """
+        Memerintahkan AI secara khusus untuk mencari dan mengekstrak tabel daftar hadir / NISN
+        dari halaman awal PDF (mendukung hasil scan maupun teks).
+        """
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        if len(reader.pages) == 0:
+            return []
+
+        writer = pypdf.PdfWriter()
+        for idx_p in range(min(2, len(reader.pages))):
+            writer.add_page(reader.pages[idx_p])
+        buf = io.BytesIO()
+        writer.write(buf)
+
+        instruksi_nisn = f"""
+Tugas Anda adalah mendeteksi dan mengekstrak seluruh data NAMA SISWA dan NISN secara otomatis dari dokumen ini ({nama_file}).
+1. Periksa apakah ada daftar hadir / daftar nama siswa / kolom NIS atau NISN pada halaman ini.
+2. Jika ada, masukkan seluruh siswa ke `daftar_siswa` dengan `nama_siswa` dan `nisn` (ambil angka NIS/NISN yang tepat; jika tidak ada NISN pada baris tersebut, isi "-").
+3. Set `memiliki_daftar_hadir = true` jika ditemukan daftar nama/NISN siswa, atau `false` jika tidak ada.
+""".strip()
+
+        try:
+            resp = panggil_gemini_dengan_retry(
+                client=client,
+                model=model,
+                contents=[
+                    types.Part.from_bytes(data=buf.getvalue(), mime_type="application/pdf"),
+                    instruksi_nisn,
+                ],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=HasilDeteksiDaftarHadirAI,
+                    temperature=0.0,
+                ),
+            )
+            parsed = (
+                resp.parsed
+                if resp.parsed is not None
+                else HasilDeteksiDaftarHadirAI.model_validate(json.loads(resp.text))
+            )
+            if parsed.memiliki_daftar_hadir and parsed.daftar_siswa:
+                return [
+                    {
+                        "nama": s.nama_siswa.strip(),
+                        "nis": bersihkan_nis(s.nisn),
+                    }
+                    for s in parsed.daftar_siswa
+                    if s.nama_siswa and s.nama_siswa.strip()
+                ]
+        except Exception:
+            pass
+        return []
 
     def pecah_pdf_per_chunk(pdf_bytes: bytes, pages_per_chunk: int) -> list[tuple[str, bytes]]:
         reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
@@ -1688,11 +1635,11 @@ if "AI" in sumber_jawaban:
             )
         instruksi_absen = ""
         if absen_rujukan:
-            ringkas_absen = "; ".join(f"{x['nama']} (NIS/NISN: {x['nis']})" for x in absen_rujukan)
+            ringkas_absen = "; ".join(f"{x['nama']} [NISN: {x['nis']}]" for x in absen_rujukan)
             instruksi_absen = (
-                f"\nDAFTAR ABSEN RESMI KELAS: {ringkas_absen}. "
-                "Cocokkan nama tulisan tangan siswa dengan nama yang paling mirip di daftar absen resmi ini, "
-                "lalu gunakan ejaan nama resmi dan NIS/NISN dari daftar absen tersebut."
+                f"\nDATA NISN & ABSEN SISWA TERDETEKSI: {ringkas_absen}. "
+                "Wajib cocokkan nama siswa pada lembar jawaban dengan nama yang paling sesuai pada daftar ini "
+                "dan masukkan NISN-nya secara otomatis ke field `nis_nisn` serta gunakan ejaan nama resmi tersebut."
             )
 
         prompt = f"""
@@ -1706,7 +1653,7 @@ Daftar nomor soal, jenis soal, bobot poin maksimal, dan kunci acuan:
 
 ATURAN PENILAIAN:
 1. Jika halaman/dokumen ini HANYA berisi tabel Daftar Hadir / Absen Kelas (tanpa soal & jawaban siswa), atau halaman kosong/buram total, atau tidak termasuk filter nama peserta aktif, set `halaman_kosong = true`.
-2. Ambil `nama_peserta` dan `nis_nisn` siswa yang sesuai dengan daftar absen resmi (jika NIS/NISN tidak ditemukan, isi `nis_nisn = "-"`).
+2. Deteksi nama siswa pada lembar jawaban, lalu masukkan `nis_nisn` secara otomatis sesuai daftar absen/NISN (jika benar-benar tidak ada, isi `nis_nisn = "-"`).
 3. Cocokkan setiap jawaban siswa ke nomor soal yang tepat meskipun urutannya acak.
 4. Jika tulisan atau gambar kurang jelas:
    - Jika masih terbaca arah/inti jawabannya dalam mode `{toleransi_mode}`, beri poin proporsional dan set `tulisan_jelas = false` serta status `"Perlu Cek Guru (Tulisan Samar)"`.
@@ -1780,22 +1727,30 @@ ATURAN PENILAIAN:
 
         client = genai.Client(api_key=active_key)
 
-        absen_scan_pdf: list[dict[str, str]] = []
+        # Tahap 1: Suruh AI mendeteksi & mengekstrak daftar hadir + NISN otomatis dari file PDF
+        absen_ai_terdeteksi: list[dict[str, str]] = []
         for f in uploaded_files:
             if f.name.lower().endswith(".pdf"):
-                absen_scan_pdf.extend(
-                    ekstrak_absen_dari_pdf_terpadu(client=client, model_name=model_name, pdf_bytes=f.getvalue())
+                absen_ai_terdeteksi.extend(
+                    deteksi_nisn_otomatis_ai(
+                        client=client,
+                        model=model_name,
+                        pdf_bytes=f.getvalue(),
+                        nama_file=f.name,
+                    )
                 )
-
-        if absen_scan_pdf:
-            st.session_state["absen_terdeteksi_pdf"] = absen_scan_pdf
 
         daftar_absen_aktif = gabungkan_daftar_absen(
             muat_data_absen_file(file_absen),
             parse_absen_dari_teks(daftar_absen_input),
-            absen_scan_pdf,
+            absen_ai_terdeteksi,
         )
-        st.session_state["daftar_absen_resmi"] = daftar_absen_aktif
+        st.session_state["absen_ai_resmi"] = daftar_absen_aktif
+
+        # Bersihkan nilai edit lama agar NISN baru hasil deteksi AI langsung terpasang
+        for k_sess in list(st.session_state.keys()):
+            if k_sess.startswith("edit_nama_") or k_sess.startswith("edit_nis_"):
+                del st.session_state[k_sess]
 
         hasil_batch = []
         tugas_periksa = []
@@ -1808,7 +1763,7 @@ ATURAN PENILAIAN:
             else:
                 tugas_periksa.append((f.name, f.getvalue(), ext, False))
 
-        progress_bar = st.progress(0, text="Memulai pemeriksaan...")
+        progress_bar = st.progress(0, text="AI sedang mendeteksi NISN & memeriksa lembar jawaban...")
         for idx, (label_item, item_bytes, item_ext, is_multi) in enumerate(tugas_periksa, start=1):
             progress_bar.progress((idx - 1) / len(tugas_periksa), text=f"Memeriksa ({idx}/{len(tugas_periksa)}): {label_item}...")
             try:
@@ -1830,7 +1785,7 @@ ATURAN PENILAIAN:
             if idx < len(tugas_periksa):
                 time.sleep(0.8)
 
-        progress_bar.progress(1.0, text="Selesai memeriksa lembar jawaban.")
+        progress_bar.progress(1.0, text="Selesai mendeteksi NISN & memeriksa lembar jawaban.")
         st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
         st.rerun()
 
@@ -1939,8 +1894,7 @@ if hasil_list:
     daftar_absen_rekap = gabungkan_daftar_absen(
         muat_data_absen_file(file_absen),
         parse_absen_dari_teks(daftar_absen_input),
-        st.session_state.get("absen_terdeteksi_pdf", []),
-        st.session_state.get("daftar_absen_resmi", []),
+        st.session_state.get("absen_ai_resmi", []),
     )
 
     rekap_rows = []
