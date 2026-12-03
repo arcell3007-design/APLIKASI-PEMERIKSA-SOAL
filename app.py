@@ -841,7 +841,7 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-   st.markdown("**Kelas / Sheet:**")
+    st.markdown("**Kelas / Sheet:**")
     kelas_pilihan = st.selectbox(
         "Pilih Kelas",
         options=[
