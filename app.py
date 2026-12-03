@@ -841,15 +841,15 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    st.markdown("**Kelas / Sheet:**")
+   st.markdown("**Kelas / Sheet:**")
     kelas_pilihan = st.selectbox(
         "Pilih Kelas",
         options=[
-            "X Aljazair",
-            "X Azzahrawi",
-            "XI Alfaraby",
-            "XI Alkhawarizmi",
-            "XII Ibnu sina",
+            "X ALJAZAIR",
+            "X AZZAHRAWI",
+            "XI ALFARABY",
+            "XI ALKHAWARIZMI",
+            "XII IBNU SINA",
             "XII ALBIRUNI",
         ],
         label_visibility="collapsed",
