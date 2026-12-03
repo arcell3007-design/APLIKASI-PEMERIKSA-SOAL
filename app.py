@@ -819,7 +819,7 @@ st.markdown(
     f"""
     <div class="topbar-box">
         <div class="topbar-brand">📝 ASISTEN KOREKSI & REKAP NILAI</div>
-        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan} · {tahun_ajaran_aktif} ({semester_aktif}</div>
+        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan} · {tahun_ajaran_aktif}</div>
     </div>
     """,
     unsafe_allow_html=True,
