@@ -236,7 +236,12 @@ def buat_excel_rapi(
             if "NILAI" in col_name:
                 cell.alignment = Alignment(horizontal="center", vertical="center")
                 cell.number_format = "0"
-            elif "TOTAL POIN" in col_name or "STATUS" in col_name or col_name == "NO":
+            elif (
+                "TOTAL POIN" in col_name
+                or "STATUS" in col_name
+                or col_name in ("NO", "NO.")
+                or "NIS/NISN" in col_name
+            ):
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
@@ -259,7 +264,7 @@ def buat_excel_rapi(
             longest_line = max((len(line) for line in v_str.splitlines()), default=0)
             if longest_line > max_len:
                 max_len = longest_line
-        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 12), 85)
+        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 10), 85)
 
     ws.freeze_panes = f"A{start_table_row + 1}"
 
@@ -294,6 +299,7 @@ class EvaluasiLembar(BaseModel):
         description="True jika halaman/dokumen ini kosong, buram total, atau tidak ada jawaban siswa",
     )
     nama_peserta: str = Field(default="Tidak tercantum", description="Nama siswa/peserta pada lembar ini")
+    nis_nisn: str = Field(default="-", description="NIS atau NISN siswa jika tercantum pada lembar, jika tidak ada isi '-'")
     ringkasan_umum: str = Field(description="Ringkasan singkat hasil pemeriksaan siswa ini")
     detail_soal: list[HasilNomor]
     total_poin_didapat: float
@@ -1360,12 +1366,13 @@ Daftar nomor soal, jenis soal, bobot poin maksimal, dan kunci acuan:
 
 ATURAN PENILAIAN:
 1. Jika halaman/dokumen ini kosong, buram total, tidak berisi jawaban siswa, atau tidak termasuk filter nama peserta aktif, set `halaman_kosong = true`.
-2. Cocokkan setiap jawaban siswa ke nomor soal yang tepat meskipun urutannya acak.
-3. Jika tulisan atau gambar kurang jelas:
+2. Ambil `nama_peserta` dan `nis_nisn` siswa jika tercantum pada lembar (jika NIS/NISN tidak tercantum, isi `nis_nisn = "-"`).
+3. Cocokkan setiap jawaban siswa ke nomor soal yang tepat meskipun urutannya acak.
+4. Jika tulisan atau gambar kurang jelas:
    - Jika masih terbaca arah/inti jawabannya dalam mode `{toleransi_mode}`, beri poin proporsional dan set `tulisan_jelas = false` serta status `"Perlu Cek Guru (Tulisan Samar)"`.
    - Jika benar-benar tidak terbaca, beri 0 poin, set `tulisan_jelas = false`, dan status `"Perlu Cek Guru (Tulisan Samar)"`.
-4. Pastikan `poin_didapat` tiap nomor tidak melebihi `poin_maksimal`.
-5. Hitung `total_poin_didapat`, `total_poin_maksimal = {total_bobot_diatur:g}`, dan `nilai_skala_100 = round((total_poin_didapat / total_poin_maksimal) * 100)` (bilangan bulat).
+5. Pastikan `poin_didapat` tiap nomor tidak melebihi `poin_maksimal`.
+6. Hitung `total_poin_didapat`, `total_poin_maksimal = {total_bobot_diatur:g}`, dan `nilai_skala_100 = round((total_poin_didapat / total_poin_maksimal) * 100)` (bilangan bulat).
 {f"Catatan/rubrik tambahan dari guru:{chr(10)}{kunci_atau_rubrik}" if kunci_atau_rubrik.strip() else ""}
 """.strip()
 
@@ -1413,6 +1420,7 @@ ATURAN PENILAIAN:
                 continue
             nama_final, _ = rapikan_nama_ke_absen(nama_cocok, daftar_absen_resmi)
             ev.nama_peserta = nama_final
+            ev.nis_nisn = (ev.nis_nisn or "-").strip() or "-"
             terfilter.append(ev)
 
         return terfilter
@@ -1466,12 +1474,14 @@ ATURAN PENILAIAN:
 
 else:
     daftar_absen_resmi = []
-    m_col1, m_col2, m_col3 = st.columns([1.5, 1.5, 2.0])
+    m_col1, m_col2, m_col3, m_col4 = st.columns([1.4, 1.2, 1.3, 1.7])
     with m_col1:
         nama_siswa_manual = st.text_input("Nama Siswa / Peserta:", placeholder="Contoh: Khanza Az Zohra")
     with m_col2:
-        label_lembar_manual = st.text_input("Nama File / Kode Lembar:", value="Lembar_Manual_1")
+        nis_nisn_manual = st.text_input("NIS/NISN:", placeholder="Contoh: 1234567890")
     with m_col3:
+        label_lembar_manual = st.text_input("Kode Lembar:", value="Lembar_Manual_1")
+    with m_col4:
         ringkasan_manual = st.text_input("Catatan / Ringkasan Guru:", placeholder="Koreksi manual oleh guru")
 
     detail_manual: list[HasilNomor] = []
@@ -1538,6 +1548,7 @@ else:
         eval_obj = EvaluasiLembar(
             halaman_kosong=False,
             nama_peserta=nama_siswa_manual.strip() or "Tidak tercantum",
+            nis_nisn=nis_nisn_manual.strip() or "-",
             ringkasan_umum=ringkasan_manual.strip() or "Penilaian diinput secara manual.",
             detail_soal=detail_manual,
             total_poin_didapat=tot_didapat,
@@ -1572,7 +1583,9 @@ if hasil_list:
 
         d = item_entry["data"]
         nama_awal = d.get("nama_peserta", "Tidak tercantum")
+        nis_awal = d.get("nis_nisn", "-") or "-"
         nama_tersimpan_edit = st.session_state.get(f"edit_nama_{entry_idx}", nama_awal)
+        nis_tersimpan_edit = st.session_state.get(f"edit_nis_{entry_idx}", nis_awal)
 
         if kata_cari_nama.strip() and kata_cari_nama.strip().lower() not in nama_tersimpan_edit.lower():
             continue
@@ -1588,7 +1601,11 @@ if hasil_list:
             f"{fname} — {nama_tersimpan_edit} | Nilai: {nilai_bulat_awal} ({tot_d_awal:g}/{tot_m_awal:g} poin){tanda_samar}",
             expanded=ada_samar or bool(kata_cari_nama.strip()) or (len(hasil_list) <= 3),
         ):
-            nama_edit = st.text_input("Nama Peserta:", value=nama_awal, key=f"edit_nama_{entry_idx}")
+            e_col1, e_col2 = st.columns([2.2, 1.3])
+            with e_col1:
+                nama_edit = st.text_input("Nama Peserta:", value=nama_awal, key=f"edit_nama_{entry_idx}")
+            with e_col2:
+                nis_edit = st.text_input("NIS/NISN:", value=nis_awal, key=f"edit_nis_{entry_idx}")
             st.caption(f"Ringkasan: {d.get('ringkasan_umum', '')}")
 
             df_detail_edit = pd.DataFrame([
@@ -1619,7 +1636,7 @@ if hasil_list:
 
             rekap_rows.append({
                 "_idx_absen": idx_absen,
-                "Sumber Halaman / File": fname,
+                "NIS/NISN": str(nis_edit).strip() or "-",
                 "Nama Peserta": str(nama_edit).upper(),
                 "Total Poin": f"{tot_d:g}/{tot_m:g}",
                 "Nilai (0-100)": nilai_bulat,
@@ -1638,7 +1655,9 @@ if hasil_list:
             df_rekap = df_rekap.sort_values(by="_idx_absen", ascending=True)
 
         df_rekap = df_rekap.drop(columns=["_idx_absen"]).reset_index(drop=True)
+        df_rekap.insert(0, "NO.", range(1, len(df_rekap) + 1))
         df_rekap["Nama Peserta"] = df_rekap["Nama Peserta"].fillna("").astype(str).str.upper()
+        df_rekap["NIS/NISN"] = df_rekap["NIS/NISN"].fillna("-").astype(str)
         st.dataframe(df_rekap, use_container_width=True, hide_index=True)
 
         excel_bytes = buat_excel_rapi(
