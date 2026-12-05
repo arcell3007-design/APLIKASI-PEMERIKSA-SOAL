@@ -1652,7 +1652,7 @@ with st.sidebar:
     kelas_pilihan = st.selectbox(
         "Pilih Kelas",
         options=[
-            "X ALJAZAIR",
+            "X ALJAZARI",
             "X AZZAHRAWI",
             "XI ALFARABY",
             "XI ALKHAWARIZMI",
