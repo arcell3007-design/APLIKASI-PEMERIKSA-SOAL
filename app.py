@@ -1,9 +1,13 @@
 from datetime import datetime
 import difflib
+from email.message import EmailMessage
+import hashlib
 import io
 import json
 import os
+import random
 import re
+import smtplib
 import time
 from pathlib import Path
 import docx
@@ -18,12 +22,159 @@ from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 
 KEY_FILE = Path(__file__).with_name("api_key.txt")
+USERS_FILE = Path(__file__).with_name("akun_pengguna.json")
 
-AKUN_LOGIN = {
-    "admin": "gallaraya2026",
-    "guru": "123456",
-    "user": "user2026",
+AKUN_DEFAULT = {
+    "admin": {"email": "admin@gallaraya.sch.id", "password_plain": "gallaraya2026"},
+    "guru": {"email": "guru@gallaraya.sch.id", "password_plain": "123456"},
+    "user": {"email": "user@gallaraya.sch.id", "password_plain": "user2026"},
 }
+
+
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+
+def validasi_email(email: str) -> bool:
+    return bool(re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email.strip()))
+
+
+def muat_semua_akun() -> dict[str, dict[str, str]]:
+    if not USERS_FILE.exists():
+        data_awal = {}
+        for uname, info in AKUN_DEFAULT.items():
+            data_awal[uname] = {
+                "email": info["email"],
+                "password_hash": hash_password(info["password_plain"]),
+                "dibuat_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        simpan_semua_akun(data_awal)
+        return data_awal
+
+    try:
+        return json.loads(USERS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def simpan_semua_akun(data_akun: dict[str, dict[str, str]]) -> None:
+    USERS_FILE.write_text(json.dumps(data_akun, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def daftar_akun_baru(username: str, email: str, password: str) -> tuple[bool, str]:
+    u_clean = username.strip().lower()
+    e_clean = email.strip().lower()
+
+    if not re.match(r"^[a-z0-9_.-]{3,25}$", u_clean):
+        return False, "Username harus 3-25 karakter (huruf kecil, angka, titik, atau underscore)."
+    if not validasi_email(e_clean):
+        return False, "Format alamat email tidak valid."
+    if len(password) < 6:
+        return False, "Kata sandi minimal 6 karakter."
+
+    semua_akun = muat_semua_akun()
+    if u_clean in semua_akun:
+        return False, f"Username '{u_clean}' sudah terdaftar. Silakan pilih username lain."
+
+    for info in semua_akun.values():
+        if info.get("email", "").strip().lower() == e_clean:
+            return False, f"Email '{e_clean}' sudah digunakan oleh akun lain."
+
+    semua_akun[u_clean] = {
+        "email": e_clean,
+        "password_hash": hash_password(password),
+        "dibuat_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    simpan_semua_akun(semua_akun)
+    return True, "Pendaftaran berhasil! Silakan masuk menggunakan username/email dan kata sandi Anda."
+
+
+def verifikasi_login_pengguna(identitas: str, password: str) -> tuple[bool, str]:
+    id_clean = identitas.strip().lower()
+    pass_hash = hash_password(password)
+    semua_akun = muat_semua_akun()
+
+    for uname, info in semua_akun.items():
+        email_tersimpan = info.get("email", "").strip().lower()
+        if id_clean in (uname, email_tersimpan) and info.get("password_hash") == pass_hash:
+            return True, uname.upper()
+
+    return False, ""
+
+
+def cari_akun_by_email(email: str) -> tuple[str | None, dict[str, str] | None]:
+    e_clean = email.strip().lower()
+    semua_akun = muat_semua_akun()
+    for uname, info in semua_akun.items():
+        if info.get("email", "").strip().lower() == e_clean:
+            return uname, info
+    return None, None
+
+
+def kirim_kode_reset_email(email_tujuan: str, username: str, kode_otp: str) -> tuple[bool, str]:
+    """
+    Mengirim kode reset password melalui SMTP jika konfigurasi SMTP tersedia
+    di st.secrets atau environment variable (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS).
+    Jika belum dikonfigurasi, mengembalikan kode simulasi agar aplikasi tetap bisa diuji.
+    """
+    smtp_host = ""
+    smtp_port = 587
+    smtp_user = ""
+    smtp_pass = ""
+
+    try:
+        if "smtp" in st.secrets:
+            smtp_host = str(st.secrets["smtp"].get("host", "")).strip()
+            smtp_port = int(st.secrets["smtp"].get("port", 587))
+            smtp_user = str(st.secrets["smtp"].get("user", "")).strip()
+            smtp_pass = str(st.secrets["smtp"].get("password", "")).strip()
+    except Exception:
+        pass
+
+    smtp_host = smtp_host or os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", str(smtp_port)))
+    smtp_user = smtp_user or os.getenv("SMTP_USER", "").strip()
+    smtp_pass = smtp_pass or os.getenv("SMTP_PASS", "").strip()
+
+    if not (smtp_host and smtp_user and smtp_pass):
+        return True, f"SIMULASI:{kode_otp}"
+
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = "Kode Reset Kata Sandi - Pemeriksa Soal PONPES AR-RAHMAN DDI GALLA RAYA"
+        msg["From"] = smtp_user
+        msg["To"] = email_tujuan
+        msg.set_content(
+            f"Assalamu'alaikum {username.upper()},\n\n"
+            f"Kami menerima permintaan reset kata sandi untuk akun Anda.\n"
+            f"Kode Verifikasi (OTP) Anda adalah: {kode_otp}\n\n"
+            f"Kode ini berlaku selama 10 menit. Abaikan email ini jika Anda tidak meminta reset password.\n\n"
+            f"Salam,\nAdmin Pemeriksa Soal PONPES AR-RAHMAN DDI GALLA RAYA"
+        )
+
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+
+        return True, f"Kode verifikasi telah dikirim ke email {email_tujuan}. Silakan cek kotak masuk atau folder Spam."
+    except Exception as e:
+        return False, f"Gagal mengirim email reset: {e}"
+
+
+def reset_password_pengguna(email: str, password_baru: str) -> tuple[bool, str]:
+    if len(password_baru) < 6:
+        return False, "Kata sandi baru minimal 6 karakter."
+
+    uname, _ = cari_akun_by_email(email)
+    if not uname:
+        return False, "Akun dengan email tersebut tidak ditemukan."
+
+    semua_akun = muat_semua_akun()
+    semua_akun[uname]["password_hash"] = hash_password(password_baru)
+    semua_akun[uname]["diperbarui_pada"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    simpan_semua_akun(semua_akun)
+    return True, f"Kata sandi untuk akun '{uname}' berhasil diperbarui! Silakan login dengan kata sandi baru."
 
 
 def deteksi_periode_otomatis(tanggal: datetime | None = None) -> tuple[str, str]:
@@ -525,6 +676,9 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+# Pastikan file akun bawaan terbuat sejak awal
+muat_semua_akun()
+
 if "sudah_login" not in st.session_state:
     st.session_state["sudah_login"] = False
 if "user_aktif" not in st.session_state:
@@ -535,6 +689,12 @@ if "hasil_evaluasi_tersimpan" not in st.session_state:
     st.session_state["hasil_evaluasi_tersimpan"] = []
 if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
+if "reset_email_target" not in st.session_state:
+    st.session_state["reset_email_target"] = ""
+if "reset_otp_kode" not in st.session_state:
+    st.session_state["reset_otp_kode"] = ""
+if "reset_otp_waktu" not in st.session_state:
+    st.session_state["reset_otp_waktu"] = 0.0
 
 
 def tampilkan_halaman_login():
@@ -565,33 +725,59 @@ def tampilkan_halaman_login():
         }
 
         .block-container {
-            padding-top: 2.5rem !important;
+            padding-top: 2rem !important;
             padding-bottom: 2rem !important;
             max-width: 1100px !important;
         }
 
-        div[data-testid="stForm"] {
+        .auth-card-header {
+            background-color: #FFFFFF;
+            border-radius: 18px 18px 0 0;
+            padding: 26px 28px 14px 28px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
+            border: 1px solid rgba(255, 255, 255, 0.85);
+            border-bottom: none;
+        }
+
+        div[data-testid="stTabs"] {
             background-color: #FFFFFF !important;
-            border-radius: 18px !important;
-            padding: 32px 30px 26px 30px !important;
+            border-radius: 0 0 18px 18px !important;
+            padding: 6px 28px 26px 28px !important;
             box-shadow: 0 20px 45px rgba(0, 0, 0, 0.22) !important;
             border: 1px solid rgba(255, 255, 255, 0.85) !important;
+            border-top: none !important;
+        }
+
+        div[data-testid="stTabs"] button[role="tab"] {
+            font-weight: 700 !important;
+            font-size: 13.5px !important;
+            color: #475569 !important;
+        }
+        div[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+            color: #067655 !important;
+        }
+
+        div[data-testid="stForm"] {
+            background-color: transparent !important;
+            border: none !important;
+            padding: 8px 0 0 0 !important;
+            box-shadow: none !important;
         }
 
         .login-logo {
             text-align: center;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
         }
         .login-badge-icon {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            width: 52px;
-            height: 52px;
+            width: 50px;
+            height: 50px;
             border-radius: 14px;
             background: linear-gradient(135deg, #06B6D4 0%, #067655 100%);
             color: #FFFFFF;
-            font-size: 26px;
+            font-size: 24px;
             font-weight: 800;
             box-shadow: 0 6px 14px rgba(6, 118, 85, 0.25);
         }
@@ -604,26 +790,28 @@ def tampilkan_halaman_login():
             vertical-align: middle;
         }
         .login-heading {
-            font-size: 21px;
+            font-size: 20px;
             font-weight: 800;
             color: #0F172A;
-            margin: 12px 0 2px 0;
-            text-align: left;
+            margin: 10px 0 2px 0;
+            text-align: center;
         }
         .login-sub {
             font-size: 12.5px;
             color: #64748B;
-            margin: 0 0 18px 0;
-            text-align: left;
+            margin: 0;
+            text-align: center;
         }
 
-        div[data-testid="stForm"] label p {
+        div[data-testid="stForm"] label p,
+        div[data-testid="stTabs"] label p {
             font-size: 13px !important;
             font-weight: 600 !important;
             color: #1E293B !important;
         }
 
-        div[data-testid="stForm"] input {
+        div[data-testid="stForm"] input,
+        div[data-testid="stTabs"] input {
             background-color: #EEF4FF !important;
             color: #0F172A !important;
             border: 1.5px solid #CBD5E1 !important;
@@ -631,7 +819,8 @@ def tampilkan_halaman_login():
             padding: 10px 16px !important;
             font-size: 14px !important;
         }
-        div[data-testid="stForm"] input:focus {
+        div[data-testid="stForm"] input:focus,
+        div[data-testid="stTabs"] input:focus {
             border-color: #067655 !important;
             box-shadow: 0 0 0 3px rgba(6, 118, 85, 0.15) !important;
         }
@@ -651,33 +840,15 @@ def tampilkan_halaman_login():
             background-color: #055E43 !important;
         }
 
-        .login-divider {
-            display: flex;
-            align-items: center;
-            text-align: center;
-            color: #94A3B8;
-            font-size: 12px;
-            margin: 16px 0 14px 0;
-        }
-        .login-divider::before,
-        .login-divider::after {
-            content: '';
-            flex: 1;
-            border-bottom: 1px solid #E2E8F0;
-        }
-        .login-divider span {
-            padding: 0 12px;
-        }
-
         .login-info-box {
             background-color: #EFF6FF;
             border: 1px solid #93C5FD;
             border-radius: 12px;
-            padding: 12px 14px;
+            padding: 11px 14px;
             font-size: 12px;
             color: #1D4ED8;
             line-height: 1.5;
-            margin-bottom: 14px;
+            margin-top: 12px;
         }
         .login-footer {
             text-align: center;
@@ -688,1324 +859,165 @@ def tampilkan_halaman_login():
     </style>
     """, unsafe_allow_html=True)
 
-    _, col_tengah, _ = st.columns([1.15, 1.3, 1.15])
+    _, col_tengah, _ = st.columns([1.05, 1.45, 1.05])
     with col_tengah:
-        with st.form("form_login_madrasah"):
-            st.markdown(
-                """
+        st.markdown(
+            """
+            <div class="auth-card-header">
                 <div class="login-logo">
                     <span class="login-badge-icon">📝</span>
                     <span class="login-brand-text">PEMERIKSA SOAL</span>
                 </div>
-                <div class="login-heading">Masuk Ke Sistem Koreksi</div>
+                <div class="login-heading">Portal Guru & Operator Madrasah</div>
                 <div class="login-sub">PONPES AR-RAHMAN DDI GALLA RAYA · Kec. Mandalle</div>
-                """,
-                unsafe_allow_html=True,
-            )
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-            username_in = st.text_input("Email / Username", placeholder="Masukkan username guru/operator")
-            password_in = st.text_input("Kata Sandi", type="password", placeholder="Masukkan kata sandi")
+        tab_masuk, tab_daftar, tab_reset = st.tabs(["↪ Masuk", "📝 Daftar Akun", "🔑 Lupa Kata Sandi"])
 
-            klik_masuk = st.form_submit_button("↪ Masuk", use_container_width=True)
+        # TAB 1: LOGIN
+        with tab_masuk:
+            with st.form("form_login_madrasah"):
+                username_in = st.text_input(
+                    "Username atau Email Terdaftar",
+                    placeholder="Masukkan username atau email Anda",
+                )
+                password_in = st.text_input(
+                    "Kata Sandi",
+                    type="password",
+                    placeholder="Masukkan kata sandi",
+                )
+                klik_masuk = st.form_submit_button("↪ Masuk ke Sistem", use_container_width=True)
+
+                if klik_masuk:
+                    berhasil, nama_user = verifikasi_login_pengguna(username_in, password_in)
+                    if berhasil:
+                        st.session_state["sudah_login"] = True
+                        st.session_state["user_aktif"] = nama_user
+                        st.rerun()
+                    else:
+                        st.error("Username/email atau kata sandi tidak sesuai. Silakan daftar akun terlebih dahulu jika belum memiliki akun.")
 
             st.markdown(
                 """
-                <div class="login-divider"><span>atau</span></div>
                 <div class="login-info-box">
-                    ℹ️ Gunakan akun guru/operator madrasah untuk mengakses pemeriksaan lembar jawaban otomatis (DOCX, PDF, Gambar) dan rekap nilai Excel.<br>
-                    Hubungi admin madrasah jika membutuhkan akun <strong>user</strong> atau reset kata sandi.
+                    ℹ️ Belum punya akun? Pilih tab <strong>Daftar Akun</strong> di atas untuk membuat username, mendaftarkan email aktif, dan mengatur kata sandi.<br>
+                    Lupa kata sandi? Gunakan tab <strong>Lupa Kata Sandi</strong> untuk reset melalui email terdaftar.
                 </div>
                 <div class="login-footer">© 2026 PONPES AR-RAHMAN DDI GALLA RAYA</div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            if klik_masuk:
-                u_clean = username_in.strip().lower()
-                if u_clean in AKUN_LOGIN and AKUN_LOGIN[u_clean] == password_in:
-                    st.session_state["sudah_login"] = True
-                    st.session_state["user_aktif"] = username_in.strip().upper()
-                    st.rerun()
-                else:
-                    st.error("Username atau kata sandi tidak sesuai.")
+        # TAB 2: REGISTRASI AKUN BARU
+        with tab_daftar:
+            with st.form("form_daftar_akun"):
+                reg_username = st.text_input(
+                    "Buat Username",
+                    placeholder="Contoh: ahmad_guru (huruf kecil/angka, min. 3 karakter)",
+                )
+                reg_email = st.text_input(
+                    "Alamat Email Aktif (untuk pemulihan password)",
+                    placeholder="Contoh: ahmad.guru@gmail.com",
+                )
+                reg_password = st.text_input(
+                    "Buat Kata Sandi",
+                    type="password",
+                    placeholder="Minimal 6 karakter",
+                )
+                reg_konfirmasi = st.text_input(
+                    "Ulangi Kata Sandi",
+                    type="password",
+                    placeholder="Ketik ulang kata sandi yang sama",
+                )
+                klik_daftar = st.form_submit_button("✅ Daftar & Buat Akun", use_container_width=True)
+
+                if klik_daftar:
+                    if not reg_username.strip() or not reg_email.strip() or not reg_password:
+                        st.warning("Semua kolom pendaftaran wajib diisi.")
+                    elif reg_password != reg_konfirmasi:
+                        st.error("Konfirmasi kata sandi tidak cocok dengan kata sandi yang dibuat.")
+                    else:
+                        sukses, pesan = daftar_akun_baru(reg_username, reg_email, reg_password)
+                        if sukses:
+                            st.success(pesan)
+                        else:
+                            st.error(pesan)
+
+            st.markdown(
+                '<div class="login-footer">Pastikan email yang didaftarkan aktif untuk keperluan reset kata sandi.</div>',
+                unsafe_allow_html=True,
+            )
+
+        # TAB 3: LUPA KATA SANDI (RESET VIA EMAIL TERDAFTAR)
+        with tab_reset:
+            with st.form("form_kirim_otp_reset"):
+                email_reset_in = st.text_input(
+                    "Email yang Sudah Didaftarkan",
+                    value=st.session_state.get("reset_email_target", ""),
+                    placeholder="Masukkan email terdaftar Anda",
+                )
+                klik_kirim_otp = st.form_submit_button("📧 Kirim Kode Verifikasi ke Email", use_container_width=True)
+
+                if klik_kirim_otp:
+                    uname_found, _ = cari_akun_by_email(email_reset_in)
+                    if not uname_found:
+                        st.error("Email tersebut tidak terdaftar di sistem.")
+                    else:
+                        otp_baru = f"{random.randint(100000, 999999)}"
+                        st.session_state["reset_email_target"] = email_reset_in.strip().lower()
+                        st.session_state["reset_otp_kode"] = otp_baru
+                        st.session_state["reset_otp_waktu"] = time.time()
+
+                        terkirim, info_kirim = kirim_kode_reset_email(
+                            email_tujuan=email_reset_in.strip().lower(),
+                            username=uname_found,
+                            kode_otp=otp_baru,
+                        )
+                        if terkirim and info_kirim.startswith("SIMULASI:"):
+                            kode_sim = info_kirim.split(":", 1)[1]
+                            st.info(
+                                f"Akun **{uname_found}** ditemukan. Server SMTP belum dikonfigurasi, "
+                                f"gunakan kode verifikasi berikut: **{kode_sim}**"
+                            )
+                        elif terkirim:
+                            st.success(info_kirim)
+                        else:
+                            st.error(info_kirim)
+
+            if st.session_state.get("reset_email_target") and st.session_state.get("reset_otp_kode"):
+                st.markdown("---")
+                with st.form("form_konfirmasi_reset_password"):
+                    st.caption(f"Reset kata sandi untuk email: **{st.session_state['reset_email_target']}**")
+                    otp_input = st.text_input("Kode Verifikasi (6 Digit)", placeholder="Masukkan 6 digit kode dari email")
+                    pass_baru_1 = st.text_input("Kata Sandi Baru", type="password", placeholder="Minimal 6 karakter")
+                    pass_baru_2 = st.text_input("Konfirmasi Kata Sandi Baru", type="password", placeholder="Ulangi kata sandi baru")
+                    klik_simpan_pass_baru = st.form_submit_button("🔒 Simpan Kata Sandi Baru", use_container_width=True)
+
+                    if klik_simpan_pass_baru:
+                        selisih_detik = time.time() - float(st.session_state.get("reset_otp_waktu", 0))
+                        if selisih_detik > 600:
+                            st.error("Kode verifikasi sudah kedaluwarsa (lebih dari 10 menit). Silakan minta kode baru.")
+                        elif otp_input.strip() != st.session_state.get("reset_otp_kode"):
+                            st.error("Kode verifikasi salah. Periksa kembali email Anda.")
+                        elif pass_baru_1 != pass_baru_2:
+                            st.error("Konfirmasi kata sandi baru tidak cocok.")
+                        else:
+                            ok_reset, msg_reset = reset_password_pengguna(
+                                st.session_state["reset_email_target"],
+                                pass_baru_1,
+                            )
+                            if ok_reset:
+                                st.session_state["reset_email_target"] = ""
+                                st.session_state["reset_otp_kode"] = ""
+                                st.session_state["reset_otp_waktu"] = 0.0
+                                st.success(msg_reset)
+                            else:
+                                st.error(msg_reset)
 
 
 if not st.session_state["sudah_login"]:
     tampilkan_halaman_login()
     st.stop()
-
-# ==============================================================================
-# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN)
-# ==============================================================================
-st.markdown("""
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-
-    html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-        font-family: 'Plus Jakarta Sans', sans-serif;
-    }
-
-    [data-testid="stAppViewContainer"] {
-        background-color: #F4F7F6 !important;
-    }
-
-    [data-testid="stAppViewContainer"] label,
-    [data-testid="stAppViewContainer"] .stMarkdown p,
-    [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
-    [data-testid="stAppViewContainer"] .stProgress p {
-        color: #0F172A !important;
-        opacity: 1 !important;
-    }
-
-    [data-testid="stHeader"],
-    [data-testid="stToolbar"],
-    [data-testid="stDecoration"],
-    [data-testid="stStatusWidget"],
-    [data-testid="manage-app-button"],
-    .viewerBadge_container__r5tak,
-    .viewerBadge_link__qRIco,
-    .stAppDeployButton,
-    #MainMenu {
-        display: none !important;
-        visibility: hidden !important;
-        height: 0px !important;
-        position: fixed !important;
-    }
-
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #0E8A68 0%, #065F46 100%) !important;
-        border-right: 1px solid #064E3B;
-    }
-    section[data-testid="stSidebar"] label,
-    section[data-testid="stSidebar"] p,
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3,
-    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
-        color: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
-    section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
-    section[data-testid="stSidebar"] input,
-    section[data-testid="stSidebar"] textarea {
-        background-color: #044E3A !important;
-        color: #FFFFFF !important;
-        border: 1.5px solid #6EE7B7 !important;
-        border-radius: 8px !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] span,
-    section[data-testid="stSidebar"] div[data-baseweb="select"] div {
-        color: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
-        fill: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] button {
-        background-color: #044E3A !important;
-        color: #FFFFFF !important;
-        border: 1.5px solid #6EE7B7 !important;
-    }
-    section[data-testid="stSidebar"] button:hover {
-        background-color: #DC2626 !important;
-        border-color: #FCA5A5 !important;
-    }
-
-    ul[data-baseweb="menu"] {
-        background-color: #044E3A !important;
-        border: 1px solid #6EE7B7 !important;
-    }
-    ul[data-baseweb="menu"] li {
-        color: #FFFFFF !important;
-    }
-    ul[data-baseweb="menu"] li:hover {
-        background-color: #0D8A68 !important;
-        color: #FFFFFF !important;
-    }
-
-    .sidebar-periode {
-        background: rgba(255, 255, 255, 0.14);
-        border: 1px solid rgba(255, 255, 255, 0.28);
-        border-radius: 10px;
-        padding: 10px 12px;
-        margin-bottom: 14px;
-        font-size: 12px;
-        line-height: 1.5;
-        color: #FFFFFF;
-    }
-
-    .topbar-box {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 12px 18px;
-        margin-bottom: 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-    }
-    .topbar-brand {
-        font-weight: 800;
-        font-size: 16px;
-        color: #067655;
-    }
-    .topbar-badge {
-        background: #ECFDF5;
-        color: #065F46;
-        border: 1px solid #A7F3D0;
-        padding: 4px 12px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 700;
-    }
-
-    .banner-profil {
-        background: linear-gradient(120deg, #0D8A68 0%, #05684D 100%);
-        color: #FFFFFF;
-        border-radius: 14px;
-        padding: 20px 24px;
-        margin-bottom: 18px;
-        box-shadow: 0 6px 16px rgba(6, 118, 85, 0.18);
-    }
-    .banner-top {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-    }
-    .banner-title {
-        font-size: 21px;
-        font-weight: 800;
-        margin: 0;
-        letter-spacing: 0.3px;
-        color: #FFFFFF;
-    }
-    .banner-sub {
-        font-size: 12.5px;
-        color: #D1FAE5;
-        margin: 3px 0 0 0;
-    }
-    .banner-pill {
-        background: #F59E0B;
-        color: #FFFFFF;
-        font-weight: 700;
-        font-size: 12px;
-        padding: 5px 14px;
-        border-radius: 999px;
-    }
-    .banner-meta {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(120px, 1fr));
-        gap: 12px;
-        margin-top: 16px;
-        padding-top: 14px;
-        border-top: 1px solid rgba(255, 255, 255, 0.22);
-        font-size: 12px;
-    }
-    .banner-meta-label {
-        color: #A7F3D0;
-        font-size: 11px;
-        display: block;
-    }
-    .banner-meta-val {
-        color: #FFFFFF;
-        font-weight: 700;
-        font-size: 13px;
-    }
-
-    .kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(150px, 1fr));
-        gap: 14px;
-        margin-bottom: 18px;
-    }
-    .kpi-card {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 16px;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .kpi-title {
-        font-size: 12px;
-        color: #475569;
-        font-weight: 600;
-        margin-bottom: 4px;
-    }
-    .kpi-num {
-        font-size: 24px;
-        font-weight: 800;
-        color: #0F172A;
-        line-height: 1.1;
-    }
-    .kpi-hint {
-        font-size: 11px;
-        color: #64748B;
-        margin-top: 4px;
-    }
-    .kpi-icon {
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
-        background: #ECFDF5;
-        color: #067655;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 18px;
-        font-weight: 700;
-    }
-
-    .section-card {
-        background: #FFFFFF;
-        padding: 20px;
-        border-radius: 12px;
-        border: 1px solid #E2E8F0;
-        margin-bottom: 18px;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-    }
-
-    button[kind="primary"] {
-        background-color: #067655 !important;
-        color: #FFFFFF !important;
-        font-weight: 700 !important;
-        border-radius: 8px !important;
-        border: 1px solid #055E43 !important;
-    }
-    button[kind="primary"]:hover {
-        background-color: #055E43 !important;
-    }
-
-    button[kind="secondary"] {
-        background-color: #FFFFFF !important;
-        color: #0F172A !important;
-        font-weight: 700 !important;
-        border-radius: 6px !important;
-        border: 1px solid #CBD5E1 !important;
-    }
-    button[kind="secondary"]:hover {
-        background-color: #ECFDF5 !important;
-        border-color: #067655 !important;
-        color: #067655 !important;
-    }
-
-    .nomor-ljk {
-        font-weight: 700;
-        font-size: 13px;
-        color: #0F172A;
-        padding-top: 6px;
-        text-align: right;
-    }
-
-    .daftar-title {
-        color: #065F46;
-        font-size: 18px;
-        font-weight: 800;
-        margin-top: 10px;
-        margin-bottom: 12px;
-        border-bottom: 2px solid #E2E8F0;
-        padding-bottom: 6px;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
-
-with st.sidebar:
-    st.markdown("### PEMERIKSA SOAL")
-
-    mode_periode = st.selectbox(
-        "Mode Tahun & Semester:",
-        options=["Otomatis", "Manual"],
-        index=0,
-    )
-
-    if mode_periode == "Manual":
-        tahun_ajaran_aktif = st.selectbox(
-            "Tahun Ajaran:",
-            options=["2025/2026", "2026/2027", "2027/2028", "2028/2029"],
-            index=1 if ta_otomatis == "2026/2027" else 0,
-        )
-        semester_aktif = st.selectbox(
-            "Semester:",
-            options=["1 (Ganjil)", "2 (Genap)"],
-            index=0 if "1" in sem_otomatis else 1,
-        )
-    else:
-        tahun_ajaran_aktif = ta_otomatis
-        semester_aktif = sem_otomatis
-
-    st.markdown(
-        f"""
-        <div class="sidebar-periode">
-            <strong>Pengguna:</strong> {st.session_state["user_aktif"]}<br>
-            <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
-            <strong>Semester:</strong> {semester_aktif}<br>
-            <strong>Lembaga:</strong> PONPES AR-RAHMAN DDI GALLA RAYA
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.markdown("**Kelas / Sheet:**")
-    kelas_pilihan = st.selectbox(
-        "Pilih Kelas",
-        options=[
-            "X ALJAZAIR",
-            "X AZZAHRAWI",
-            "XI ALFARABY",
-            "XI ALKHAWARIZMI",
-            "XII IBNU SINA",
-            "XII ALBIRUNI",
-        ],
-        label_visibility="collapsed",
-    )
-
-    st.markdown("**Bentuk Soal:**")
-    bentuk_soal = st.selectbox(
-        "Bentuk Soal",
-        options=[
-            "Essay Saja",
-            "Pilihan Ganda Saja",
-            "Campuran (Pilihan Ganda + Essay)",
-        ],
-        label_visibility="collapsed",
-    )
-
-    st.markdown("**Sumber Penilaian:**")
-    sumber_jawaban = st.selectbox(
-        "Sumber Jawaban",
-        options=["AI Otomatis + Koreksi Manual", "Manual Penuh (Tanpa AI)"],
-        label_visibility="collapsed",
-    )
-
-    if "AI" in sumber_jawaban:
-        st.markdown("**Model AI:**")
-        model_name = st.selectbox(
-            "Pilih Model AI",
-            options=["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"],
-            label_visibility="collapsed",
-        )
-        st.markdown("**Mode Penilaian:**")
-        toleransi_mode = st.selectbox(
-            "Mode Penilaian",
-            options=["Toleran (Mendekati Inti & Tulisan Samar)", "Ketat (Tepat Konsep)"],
-            label_visibility="collapsed",
-        )
-    else:
-        model_name = "gemini-2.5-flash"
-        toleransi_mode = "Manual"
-
-    st.markdown("---")
-    if st.button("🚪 Keluar (Logout)", use_container_width=True):
-        st.session_state["sudah_login"] = False
-        st.session_state["user_aktif"] = ""
-        st.rerun()
-
-st.markdown(
-    f"""
-    <div class="topbar-box">
-        <div class="topbar-brand">📝 ASISTEN KOREKSI & REKAP NILAI</div>
-        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan} · {tahun_ajaran_aktif}</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-if "jumlah_soal_state" not in st.session_state:
-    st.session_state["jumlah_soal_state"] = 5
-
-jumlah_soal = int(st.session_state["jumlah_soal_state"])
-for i in range(1, 61):
-    if f"poin_soal_{i}" not in st.session_state:
-        st.session_state[f"poin_soal_{i}"] = 20.0
-
-total_bobot_diatur = sum(float(st.session_state[f"poin_soal_{i}"]) for i in range(1, jumlah_soal + 1))
-
-hasil_tersimpan_awal = st.session_state.get("hasil_evaluasi_tersimpan", [])
-jumlah_peserta_terperiksa = sum(1 for item in hasil_tersimpan_awal if item.get("data"))
-nilai_list_awal = []
-for item in hasil_tersimpan_awal:
-    d_item = item.get("data")
-    if d_item:
-        det = d_item.get("detail_soal", [])
-        td = sum(float(x.get("poin_didapat", 0)) for x in det)
-        tm = sum(float(x.get("poin_maksimal", 0)) for x in det)
-        nilai_list_awal.append(round((td / tm) * 100) if tm > 0 else 0)
-rata_rata_nilai = f"{sum(nilai_list_awal) / len(nilai_list_awal):.1f}" if nilai_list_awal else "-"
-
-st.markdown(
-    f"""
-    <div class="banner-profil">
-        <div class="banner-top">
-            <div>
-                <h1 class="banner-title">PONPES AR-RAHMAN DDI GALLA RAYA</h1>
-                <p class="banner-sub">Jl. Pendidikan Galla Raya, Desa Coppo Tompong, Kec. Mandalle, Kab. Pangkep</p>
-            </div>
-            <div class="banner-pill">{sumber_jawaban}</div>
-        </div>
-        <div class="banner-meta">
-            <div>
-                <span class="banner-meta-label">KELAS / ROMBEL</span>
-                <span class="banner-meta-val">{kelas_pilihan}</span>
-            </div>
-            <div>
-                <span class="banner-meta-label">TAHUN & SEMESTER</span>
-                <span class="banner-meta-val">{tahun_ajaran_aktif} · {semester_aktif}</span>
-            </div>
-            <div>
-                <span class="banner-meta-label">FORMAT DIDUKUNG</span>
-                <span class="banner-meta-val">DOCX, PDF, JPG, PNG, XLSX</span>
-            </div>
-            <div>
-                <span class="banner-meta-label">TOTAL BOBOT MAKSIMAL</span>
-                <span class="banner-meta-val">{total_bobot_diatur:g} Poin</span>
-            </div>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-st.markdown(
-    f"""
-    <div class="kpi-grid">
-        <div class="kpi-card">
-            <div>
-                <div class="kpi-title">Total Soal</div>
-                <div class="kpi-num">{jumlah_soal}</div>
-                <div class="kpi-hint">Nomor 1 s.d. {jumlah_soal}</div>
-            </div>
-            <div class="kpi-icon">#</div>
-        </div>
-        <div class="kpi-card">
-            <div>
-                <div class="kpi-title">Total Poin Maksimal</div>
-                <div class="kpi-num">{total_bobot_diatur:g}</div>
-                <div class="kpi-hint">Skala konversi 0 - 100</div>
-            </div>
-            <div class="kpi-icon">∑</div>
-        </div>
-        <div class="kpi-card">
-            <div>
-                <div class="kpi-title">Peserta Terperiksa</div>
-                <div class="kpi-num">{jumlah_peserta_terperiksa}</div>
-                <div class="kpi-hint">Siap rekap Excel (.xlsx)</div>
-            </div>
-            <div class="kpi-icon">✓</div>
-        </div>
-        <div class="kpi-card">
-            <div>
-                <div class="kpi-title">Rata-Rata Nilai</div>
-                <div class="kpi-num">{rata_rata_nilai}</div>
-                <div class="kpi-hint">Berdasarkan hasil aktif</div>
-            </div>
-            <div class="kpi-icon">★</div>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-st.markdown('<div class="section-card">', unsafe_allow_html=True)
-st.markdown('<div class="daftar-title">⚙️ Konfigurasi Soal, Kunci PG & Bobot Poin</div>', unsafe_allow_html=True)
-
-jumlah_soal = int(
-    st.number_input(
-        "Total Soal:",
-        min_value=1,
-        max_value=60,
-        value=int(st.session_state["jumlah_soal_state"]),
-        step=1,
-    )
-)
-st.session_state["jumlah_soal_state"] = jumlah_soal
-
-jumlah_pg = 0
-jumlah_essay = 0
-opsi_huruf = ["A", "B", "C", "D"]
-
-if bentuk_soal == "Pilihan Ganda Saja":
-    jumlah_pg = jumlah_soal
-    c_opsi, c_info = st.columns([1.5, 3.5])
-    with c_opsi:
-        jumlah_opsi = st.selectbox("Jumlah Opsi PG:", options=["4 Opsi (A - D)", "5 Opsi (A - E)"], index=0)
-        opsi_huruf = ["A", "B", "C", "D"] if "4" in jumlah_opsi else ["A", "B", "C", "D", "E"]
-    with c_info:
-        st.info(f"Mode **Pilihan Ganda Saja**: Nomor **1 – {jumlah_pg}** ({', '.join(opsi_huruf)}).")
-elif bentuk_soal == "Campuran (Pilihan Ganda + Essay)":
-    c_pg, c_opsi, c_info = st.columns([1.3, 1.5, 2.5])
-    with c_pg:
-        jumlah_pg = int(
-            st.number_input(
-                "Jumlah Soal PG (mulai No. 1):",
-                min_value=1,
-                max_value=max(1, jumlah_soal - 1) if jumlah_soal > 1 else 1,
-                value=min(3, max(1, jumlah_soal - 1)),
-                step=1,
-            )
-        )
-    with c_opsi:
-        jumlah_opsi = st.selectbox("Jumlah Opsi PG:", options=["4 Opsi (A - D)", "5 Opsi (A - E)"], index=0)
-        opsi_huruf = ["A", "B", "C", "D"] if "4" in jumlah_opsi else ["A", "B", "C", "D", "E"]
-    jumlah_essay = max(0, jumlah_soal - jumlah_pg)
-    with c_info:
-        st.info(f"Nomor **1 – {jumlah_pg}** = PG · Nomor **{jumlah_pg + 1} – {jumlah_soal}** = Essay ({jumlah_essay} soal).")
-else:
-    jumlah_essay = jumlah_soal
-
-kunci_pg_dict: dict[int, str] = {}
-if jumlah_pg > 0:
-    st.markdown("---")
-    st.markdown("**Kunci Jawaban Pilihan Ganda:**")
-    for no_pg in range(1, jumlah_pg + 1):
-        if f"kunci_pg_{no_pg}" not in st.session_state:
-            st.session_state[f"kunci_pg_{no_pg}"] = ""
-
-    c_cepat1, c_cepat2, c_cepat3 = st.columns([2.2, 1.2, 1.2])
-    with c_cepat1:
-        kunci_string = st.text_input(
-            "Isi cepat kunci PG berurutan:",
-            placeholder="Contoh: A, B, C, D",
-        )
-    with c_cepat2:
-        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
-        if st.button("Terapkan Urutan Kunci", type="primary"):
-            bersih = [ch for ch in kunci_string.upper() if ch in opsi_huruf]
-            for idx_h, huruf in enumerate(bersih[:jumlah_pg], start=1):
-                st.session_state[f"kunci_pg_{idx_h}"] = huruf
-            st.rerun()
-    with c_cepat3:
-        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
-        if st.button("Reset Kunci PG"):
-            for no_pg in range(1, jumlah_pg + 1):
-                st.session_state[f"kunci_pg_{no_pg}"] = ""
-            st.rerun()
-
-    jumlah_kolom_ljk = 3 if jumlah_pg >= 15 else (2 if jumlah_pg >= 6 else 1)
-    per_kolom = (jumlah_pg + jumlah_kolom_ljk - 1) // jumlah_kolom_ljk
-    kolom_utama = st.columns(jumlah_kolom_ljk)
-
-    for k_idx in range(jumlah_kolom_ljk):
-        start_num = k_idx * per_kolom + 1
-        end_num = min(jumlah_pg, (k_idx + 1) * per_kolom)
-        with kolom_utama[k_idx]:
-            for no_pg in range(start_num, end_num + 1):
-                terpilih = st.session_state.get(f"kunci_pg_{no_pg}", "")
-                row_ljk = st.columns([0.8] + [1.0] * len(opsi_huruf))
-                with row_ljk[0]:
-                    st.markdown(f"<div class='nomor-ljk'>{no_pg}.</div>", unsafe_allow_html=True)
-                for idx_opt, huruf in enumerate(opsi_huruf):
-                    with row_ljk[idx_opt + 1]:
-                        is_selected = terpilih == huruf
-                        label_btn = f"✓ {huruf}" if is_selected else huruf
-                        if st.button(
-                            label_btn,
-                            key=f"btn_ljk_{no_pg}_{huruf}",
-                            type="primary" if is_selected else "secondary",
-                            use_container_width=True,
-                        ):
-                            st.session_state[f"kunci_pg_{no_pg}"] = "" if is_selected else huruf
-                            st.rerun()
-
-    for no_pg in range(1, jumlah_pg + 1):
-        kunci_pg_dict[no_pg] = st.session_state.get(f"kunci_pg_{no_pg}", "")
-
-st.markdown("---")
-st.markdown("**Bobot Poin Tiap Nomor Soal:**")
-c_def, c_koma, c_btn = st.columns([1.2, 2.2, 1.3])
-with c_def:
-    bobot_seragam = st.number_input("Poin seragam:", min_value=0.5, max_value=500.0, value=20.0, step=0.5)
-with c_koma:
-    daftar_koma = st.text_input("Atau daftar poin dipisah koma:", placeholder="Contoh: 20, 20, 20, 20, 20")
-with c_btn:
-    st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
-    if st.button("Terapkan Poin Seragam", type="primary"):
-        for i in range(1, jumlah_soal + 1):
-            st.session_state[f"poin_soal_{i}"] = float(bobot_seragam)
-        st.rerun()
-
-if daftar_koma.strip():
-    try:
-        angka_list = [float(x.strip()) for x in daftar_koma.split(",") if x.strip()]
-        if angka_list and st.button("Terapkan Daftar Koma"):
-            for idx_k, val_k in enumerate(angka_list[:jumlah_soal], start=1):
-                st.session_state[f"poin_soal_{idx_k}"] = float(val_k)
-            st.rerun()
-    except ValueError:
-        st.caption("Format koma tidak valid.")
-
-bobot_per_nomor: dict[int, float] = {}
-cols_per_row = 6
-for start_no in range(1, jumlah_soal + 1, cols_per_row):
-    row_cols = st.columns(cols_per_row)
-    for offset in range(cols_per_row):
-        no_soal = start_no + offset
-        if no_soal <= jumlah_soal:
-            tag_jenis = "PG" if no_soal <= jumlah_pg else "Essay"
-            with row_cols[offset]:
-                val_poin = st.number_input(
-                    f"No {no_soal} ({tag_jenis})",
-                    min_value=0.5,
-                    max_value=500.0,
-                    step=0.5,
-                    key=f"poin_soal_{no_soal}",
-                )
-                bobot_per_nomor[no_soal] = float(val_poin)
-
-total_bobot_diatur = sum(bobot_per_nomor.values())
-st.caption(f"Total bobot maksimal ({jumlah_soal} soal): **{total_bobot_diatur:g} poin**")
-st.markdown("</div>", unsafe_allow_html=True)
-
-st.markdown('<div class="section-card">', unsafe_allow_html=True)
-st.markdown('<div class="daftar-title">📂 Upload Lembar Jawaban, Kunci & Deteksi NISN Otomatis oleh AI</div>', unsafe_allow_html=True)
-
-MIME_MAP = {
-    "pdf": "application/pdf",
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "png": "image/png",
-    "webp": "image/webp",
-    "txt": "text/plain",
-}
-
-mode_isi_pdf = "1 File = 1 Peserta"
-halaman_per_batch = 1
-target_nama_input = ""
-daftar_absen_input = ""
-file_absen = None
-
-if "AI" in sumber_jawaban:
-    c_mode, c_batch, c_filter = st.columns([2.0, 1.0, 2.2])
-    with c_mode:
-        mode_isi_pdf = st.selectbox(
-            "Struktur Isi File PDF / Upload:",
-            options=[
-                "1 PDF = Banyak Siswa (Otomatis Periksa per Halaman/Siswa)",
-                "1 File = 1 Peserta",
-            ],
-        )
-    with c_batch:
-        halaman_per_batch = int(
-            st.number_input(
-                "Halaman / Proses:",
-                min_value=1,
-                max_value=5,
-                value=1,
-                step=1,
-                disabled=("1 File = 1 Peserta" in mode_isi_pdf),
-            )
-        )
-    with c_filter:
-        target_nama_input = st.text_input(
-            "Filter Nama Peserta Tertentu (Opsional):",
-            placeholder="Contoh: Muhammad Arya, Sartika",
-        )
-
-    st.markdown("---")
-    c_api, c_kunci_file, c_file = st.columns([1.1, 1.3, 1.4])
-
-    with c_api:
-        st.markdown("**1. Gemini API Key:**")
-        api_key = st.text_input(
-            "API Key",
-            key="api_key_input",
-            type="password",
-            placeholder="Tempel API Key...",
-            label_visibility="collapsed",
-        )
-        b_simpan, b_hapus = st.columns(2)
-        with b_simpan:
-            if st.button("Simpan Key", type="primary"):
-                if api_key.strip():
-                    simpan_api_key(api_key)
-                    st.success("Tersimpan.")
-                else:
-                    st.warning("Isi dulu.")
-        with b_hapus:
-            if st.button("Hapus Key"):
-                hapus_api_key()
-                st.session_state["api_key_input"] = ""
-                st.rerun()
-
-    with c_kunci_file:
-        st.markdown("**2. Upload File Kunci Jawaban (Opsional):**")
-        file_kunci = st.file_uploader(
-            "Upload kunci (DOCX, PDF, JPG, PNG, TXT)",
-            type=["docx", "pdf", "jpg", "jpeg", "png", "webp", "txt"],
-            accept_multiple_files=False,
-            key="uploader_kunci",
-            label_visibility="collapsed",
-        )
-        if file_kunci:
-            st.success(f"Kunci aktif: **{file_kunci.name}**")
-        kunci_atau_rubrik = st.text_area(
-            "Kunci / Rubrik Teks Singkat:",
-            placeholder="Ringkasan kunci essay atau catatan guru...",
-            height=75,
-        )
-
-    with c_file:
-        st.markdown("**3. Upload Lembar Jawaban Siswa:**")
-        uploaded_files = st.file_uploader(
-            "Upload lembar jawaban (DOCX, PDF, JPG, PNG, WEBP)",
-            type=["docx", "pdf", "jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=True,
-            key="uploader_siswa",
-            label_visibility="collapsed",
-        )
-        if uploaded_files:
-            st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
-
-    with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
-        a_col1, a_col2 = st.columns([1.4, 1.6])
-        with a_col1:
-            file_absen = st.file_uploader(
-                "Upload file absen (XLSX, XLS, CSV, DOCX, PDF, TXT):",
-                type=["xlsx", "xls", "csv", "docx", "pdf", "txt"],
-                accept_multiple_files=False,
-                key="uploader_absen",
-            )
-        with a_col2:
-            daftar_absen_input = st.text_area(
-                "Atau tempel daftar nama & NIS/NISN:",
-                placeholder="1. Muhammad Arya Dwi Anugrah | 0087362329",
-                height=90,
-            )
-
-    daftar_absen_lengkap = gabungkan_daftar_absen(
-        muat_data_absen_file(file_absen),
-        parse_absen_dari_teks(daftar_absen_input),
-        st.session_state.get("absen_ai_resmi", []),
-    )
-    daftar_target_nama = parse_daftar_nama(target_nama_input)
-
-    if daftar_absen_lengkap:
-        st.success(f"NISN & Daftar Hadir AI aktif: **{len(daftar_absen_lengkap)} siswa** siap diisikan otomatis ke rekap & Excel.")
-        with st.expander("Lihat daftar Nama & NISN hasil deteksi AI"):
-            st.dataframe(
-                pd.DataFrame([
-                    {"No. Absen": idx, "NISN": item["nis"], "Nama Siswa": item["nama"].upper()}
-                    for idx, item in enumerate(daftar_absen_lengkap, start=1)
-                ]),
-                use_container_width=True,
-                hide_index=True,
-            )
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    _, btn_mid, _ = st.columns([1, 2, 1])
-    with btn_mid:
-        mulai_periksa_ai = st.button("🚀 MULAI PERIKSA LEMBAR JAWABAN", type="primary", use_container_width=True)
-
-    def panggil_gemini_dengan_retry(client: genai.Client, model: str, contents: list, config: types.GenerateContentConfig, max_coba: int = 4):
-        jeda = 2
-        for percobaan in range(1, max_coba + 1):
-            try:
-                return client.models.generate_content(model=model, contents=contents, config=config)
-            except Exception as err:
-                teks_err = str(err)
-                bisa_ulang = ("503" in teks_err) or ("UNAVAILABLE" in teks_err) or ("429" in teks_err)
-                if (not bisa_ulang) or (percobaan == max_coba):
-                    raise
-                time.sleep(jeda)
-                jeda *= 2
-
-    def deteksi_nisn_otomatis_ai(client: genai.Client, model: str, pdf_bytes: bytes, nama_file: str) -> list[dict[str, str]]:
-        """
-        Memerintahkan AI secara khusus untuk mencari dan mengekstrak tabel daftar hadir / NISN
-        dari halaman awal PDF (mendukung hasil scan maupun teks).
-        """
-        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-        if len(reader.pages) == 0:
-            return []
-
-        writer = pypdf.PdfWriter()
-        for idx_p in range(min(2, len(reader.pages))):
-            writer.add_page(reader.pages[idx_p])
-        buf = io.BytesIO()
-        writer.write(buf)
-
-        instruksi_nisn = f"""
-Tugas Anda adalah mendeteksi dan mengekstrak seluruh data NAMA SISWA dan NISN secara otomatis dari dokumen ini ({nama_file}).
-1. Periksa apakah ada daftar hadir / daftar nama siswa / kolom NIS atau NISN pada halaman ini.
-2. Jika ada, masukkan seluruh siswa ke `daftar_siswa` dengan `nama_siswa` dan `nisn` (ambil angka NIS/NISN yang tepat; jika tidak ada NISN pada baris tersebut, isi "-").
-3. Set `memiliki_daftar_hadir = true` jika ditemukan daftar nama/NISN siswa, atau `false` jika tidak ada.
-""".strip()
-
-        try:
-            resp = panggil_gemini_dengan_retry(
-                client=client,
-                model=model,
-                contents=[
-                    types.Part.from_bytes(data=buf.getvalue(), mime_type="application/pdf"),
-                    instruksi_nisn,
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=HasilDeteksiDaftarHadirAI,
-                    temperature=0.0,
-                ),
-            )
-            parsed = (
-                resp.parsed
-                if resp.parsed is not None
-                else HasilDeteksiDaftarHadirAI.model_validate(json.loads(resp.text))
-            )
-            if parsed.memiliki_daftar_hadir and parsed.daftar_siswa:
-                return [
-                    {
-                        "nama": s.nama_siswa.strip(),
-                        "nis": bersihkan_nis(s.nisn),
-                    }
-                    for s in parsed.daftar_siswa
-                    if s.nama_siswa and s.nama_siswa.strip()
-                ]
-        except Exception:
-            pass
-        return []
-
-    def pecah_pdf_per_chunk(pdf_bytes: bytes, pages_per_chunk: int) -> list[tuple[str, bytes]]:
-        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-        total_hal = len(reader.pages)
-        chunks = []
-        for start_p in range(0, total_hal, pages_per_chunk):
-            end_p = min(total_hal, start_p + pages_per_chunk)
-            writer = pypdf.PdfWriter()
-            for p_idx in range(start_p, end_p):
-                writer.add_page(reader.pages[p_idx])
-            buf = io.BytesIO()
-            writer.write(buf)
-            label_hal = f"Hal {start_p + 1}" if start_p + 1 == end_p else f"Hal {start_p + 1}-{end_p}"
-            chunks.append((label_hal, buf.getvalue()))
-        return chunks
-
-    def format_daftar_bobot_dan_kunci() -> str:
-        baris = []
-        for no, bobot in bobot_per_nomor.items():
-            if no <= jumlah_pg:
-                kunci_h = kunci_pg_dict.get(no, "")
-                info_kunci = f"Kunci PG = {kunci_h}" if kunci_h else "Lihat kunci PG dari file kunci/soal"
-                baris.append(f"- Nomor {no} [Pilihan Ganda]: maksimal {bobot:g} poin | {info_kunci}")
-            else:
-                baris.append(f"- Nomor {no} [Essay]: maksimal {bobot:g} poin")
-        return "\n".join(baris)
-
-    def buat_contents_kunci(file_kunci_obj) -> list:
-        if file_kunci_obj is None:
-            return []
-        ext_k = file_kunci_obj.name.rsplit(".", 1)[-1].lower()
-        if ext_k == "docx":
-            teks_k = ekstrak_teks_docx(file_kunci_obj.getvalue())
-            return [f"ISI FILE KUNCI JAWABAN WORD ({file_kunci_obj.name}):\n{teks_k}"]
-        if ext_k == "txt":
-            teks_k = file_kunci_obj.getvalue().decode("utf-8", errors="ignore")
-            return [f"ISI FILE KUNCI JAWABAN ({file_kunci_obj.name}):\n{teks_k}"]
-        mime_k = MIME_MAP.get(ext_k, "application/octet-stream")
-        return [
-            f"LAMPIRAN FILE KUNCI JAWABAN RESMI ({file_kunci_obj.name}) — jadikan acuan utama:",
-            types.Part.from_bytes(data=file_kunci_obj.getvalue(), mime_type=mime_k),
-        ]
-
-    def periksa_bagian_dokumen(
-        client: genai.Client,
-        file_bytes: bytes,
-        ext_file: str,
-        label_sumber: str,
-        file_kunci_obj,
-        multi_siswa: bool,
-        absen_rujukan: list[dict[str, str]],
-    ) -> list[EvaluasiLembar]:
-        rincian = format_daftar_bobot_dan_kunci()
-        instruksi_multi = (
-            "Dokumen ini bisa berisi 1 atau beberapa siswa. Pisahkan setiap siswa menjadi entri tersendiri di daftar_peserta."
-            if multi_siswa
-            else "Dokumen ini milik 1 peserta."
-        )
-        instruksi_filter = ""
-        if daftar_target_nama:
-            instruksi_filter = (
-                f"\nFILTER NAMA PESERTA AKTIF: Guru HANYA ingin memeriksa peserta dengan nama berikut: "
-                f"{', '.join(daftar_target_nama)}. Jika lembar/siswa ini BUKAN salah satu nama tersebut, "
-                "set `halaman_kosong = true` dan jangan nilai."
-            )
-        instruksi_absen = ""
-        if absen_rujukan:
-            ringkas_absen = "; ".join(f"{x['nama']} [NISN: {x['nis']}]" for x in absen_rujukan)
-            instruksi_absen = (
-                f"\nDATA NISN & ABSEN SISWA TERDETEKSI: {ringkas_absen}. "
-                "Wajib cocokkan nama siswa pada lembar jawaban dengan nama yang paling sesuai pada daftar ini "
-                "dan masukkan NISN-nya secara otomatis ke field `nis_nisn` serta gunakan ejaan nama resmi tersebut."
-            )
-
-        prompt = f"""
-Anda adalah guru pemeriksa lembar jawaban di PONPES AR-RAHMAN DDI GALLA RAYA (Kelas {kelas_pilihan} - {bentuk_soal}, {tahun_ajaran_aktif} {semester_aktif}).
-{instruksi_multi}
-{instruksi_filter}
-{instruksi_absen}
-
-Daftar nomor soal, jenis soal, bobot poin maksimal, dan kunci acuan:
-{rincian}
-
-ATURAN PENILAIAN:
-1. Jika halaman/dokumen ini HANYA berisi tabel Daftar Hadir / Absen Kelas (tanpa soal & jawaban siswa), atau halaman kosong/buram total, atau tidak termasuk filter nama peserta aktif, set `halaman_kosong = true`.
-2. Deteksi nama siswa pada lembar jawaban, lalu masukkan `nis_nisn` secara otomatis sesuai daftar absen/NISN (jika benar-benar tidak ada, isi `nis_nisn = "-"`).
-3. Cocokkan setiap jawaban siswa ke nomor soal yang tepat meskipun urutannya acak.
-4. Jika tulisan atau gambar kurang jelas:
-   - Jika masih terbaca arah/inti jawabannya dalam mode `{toleransi_mode}`, beri poin proporsional dan set `tulisan_jelas = false` serta status `"Perlu Cek Guru (Tulisan Samar)"`.
-   - Jika benar-benar tidak terbaca, beri 0 poin, set `tulisan_jelas = false`, dan status `"Perlu Cek Guru (Tulisan Samar)"`.
-5. Pastikan `poin_didapat` tiap nomor tidak melebihi `poin_maksimal`.
-6. Hitung `total_poin_didapat`, `total_poin_maksimal = {total_bobot_diatur:g}`, dan `nilai_skala_100 = round((total_poin_didapat / total_poin_maksimal) * 100)` (bilangan bulat).
-{f"Catatan/rubrik tambahan dari guru:{chr(10)}{kunci_atau_rubrik}" if kunci_atau_rubrik.strip() else ""}
-""".strip()
-
-        if ext_file == "docx":
-            teks_docx = ekstrak_teks_docx(file_bytes)
-            gambar_docx = ekstrak_gambar_docx(file_bytes)
-            contents_kirim = buat_contents_kunci(file_kunci_obj) + [
-                f"LEMBAR JAWABAN SISWA FILE WORD ({label_sumber}):\n{teks_docx or '(Tidak ada teks paragraf/tabel)'}"
-            ]
-            for nama_img, img_bytes, img_mime in gambar_docx:
-                contents_kirim.append(f"Gambar di dalam file Word ({nama_img}):")
-                contents_kirim.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
-            contents_kirim.append(prompt)
-        else:
-            mime_type = MIME_MAP.get(ext_file, "application/octet-stream")
-            contents_kirim = buat_contents_kunci(file_kunci_obj) + [
-                f"LEMBAR JAWABAN SISWA ({label_sumber}):",
-                types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-                prompt,
-            ]
-
-        schema_target = EvaluasiMultiPeserta if multi_siswa else EvaluasiLembar
-        response = panggil_gemini_dengan_retry(
-            client=client,
-            model=model_name,
-            contents=contents_kirim,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=schema_target,
-                temperature=0.1,
-            ),
-        )
-
-        parsed_obj = response.parsed if response.parsed is not None else schema_target.model_validate(json.loads(response.text))
-        kandidat = (
-            [x for x in parsed_obj.daftar_peserta if not x.halaman_kosong]
-            if multi_siswa
-            else ([] if parsed_obj.halaman_kosong else [parsed_obj])
-        )
-
-        terfilter = []
-        for ev in kandidat:
-            lolos, nama_cocok = cocokkan_nama_target(ev.nama_peserta, daftar_target_nama)
-            if not lolos:
-                continue
-            nama_final, nis_final, _ = cocokkan_ke_absen_lengkap(
-                nama_terbaca=nama_cocok,
-                nis_terbaca=ev.nis_nisn,
-                daftar_absen_lengkap=absen_rujukan,
-            )
-            ev.nama_peserta = nama_final
-            ev.nis_nisn = bersihkan_nis(nis_final)
-            terfilter.append(ev)
-
-        return terfilter
-
-    if mulai_periksa_ai:
-        active_key = api_key.strip() or muat_api_key_tersimpan()
-        if not active_key:
-            st.error("Masukkan Gemini API Key terlebih dahulu.")
-            st.stop()
-        if not uploaded_files:
-            st.warning("Silakan upload minimal 1 file lembar jawaban terlebih dahulu.")
-            st.stop()
-
-        client = genai.Client(api_key=active_key)
-
-        # Tahap 1: Suruh AI mendeteksi & mengekstrak daftar hadir + NISN otomatis dari file PDF
-        absen_ai_terdeteksi: list[dict[str, str]] = []
-        for f in uploaded_files:
-            if f.name.lower().endswith(".pdf"):
-                absen_ai_terdeteksi.extend(
-                    deteksi_nisn_otomatis_ai(
-                        client=client,
-                        model=model_name,
-                        pdf_bytes=f.getvalue(),
-                        nama_file=f.name,
-                    )
-                )
-
-        daftar_absen_aktif = gabungkan_daftar_absen(
-            muat_data_absen_file(file_absen),
-            parse_absen_dari_teks(daftar_absen_input),
-            absen_ai_terdeteksi,
-        )
-        st.session_state["absen_ai_resmi"] = daftar_absen_aktif
-
-        # Bersihkan nilai edit lama agar NISN baru hasil deteksi AI langsung terpasang
-        for k_sess in list(st.session_state.keys()):
-            if k_sess.startswith("edit_nama_") or k_sess.startswith("edit_nis_"):
-                del st.session_state[k_sess]
-
-        hasil_batch = []
-        tugas_periksa = []
-        for f in uploaded_files:
-            ext = f.name.rsplit(".", 1)[-1].lower()
-            if ext == "pdf" and "Banyak Siswa" in mode_isi_pdf:
-                chunks = pecah_pdf_per_chunk(f.getvalue(), halaman_per_batch)
-                for label_hal, chunk_bytes in chunks:
-                    tugas_periksa.append((f"{f.name} ({label_hal})", chunk_bytes, "pdf", True))
-            else:
-                tugas_periksa.append((f.name, f.getvalue(), ext, False))
-
-        progress_bar = st.progress(0, text="AI sedang mendeteksi NISN & memeriksa lembar jawaban...")
-        for idx, (label_item, item_bytes, item_ext, is_multi) in enumerate(tugas_periksa, start=1):
-            progress_bar.progress((idx - 1) / len(tugas_periksa), text=f"Memeriksa ({idx}/{len(tugas_periksa)}): {label_item}...")
-            try:
-                daftar_eval = periksa_bagian_dokumen(
-                    client=client,
-                    file_bytes=item_bytes,
-                    ext_file=item_ext,
-                    label_sumber=label_item,
-                    file_kunci_obj=file_kunci,
-                    multi_siswa=is_multi,
-                    absen_rujukan=daftar_absen_aktif,
-                )
-                for s_idx, ev in enumerate(daftar_eval, start=1):
-                    nama_sumber = label_item if len(daftar_eval) == 1 else f"{label_item} - Siswa #{s_idx}"
-                    hasil_batch.append({"filename": nama_sumber, "data": ev.model_dump(), "error": None})
-            except Exception as e:
-                hasil_batch.append({"filename": label_item, "data": None, "error": str(e)})
-
-            if idx < len(tugas_periksa):
-                time.sleep(0.8)
-
-        progress_bar.progress(1.0, text="Selesai mendeteksi NISN & memeriksa lembar jawaban.")
-        st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
-        st.rerun()
-
-else:
-    daftar_absen_lengkap = []
-    m_col1, m_col2, m_col3, m_col4 = st.columns([1.4, 1.2, 1.3, 1.7])
-    with m_col1:
-        nama_siswa_manual = st.text_input("Nama Siswa / Peserta:", placeholder="Contoh: Muhammad Arya Dwi Anugrah")
-    with m_col2:
-        nis_nisn_manual = st.text_input("NIS/NISN:", placeholder="Contoh: 0087362329")
-    with m_col3:
-        label_lembar_manual = st.text_input("Kode Lembar:", value="Lembar_Manual_1")
-    with m_col4:
-        ringkasan_manual = st.text_input("Catatan / Ringkasan Guru:", placeholder="Koreksi manual oleh guru")
-
-    detail_manual: list[HasilNomor] = []
-    for no_s in range(1, jumlah_soal + 1):
-        jenis_s = "Pilihan Ganda" if no_s <= jumlah_pg else "Essay"
-        poin_max_s = bobot_per_nomor[no_s]
-        kunci_s = kunci_pg_dict.get(no_s, "-") if jenis_s == "Pilihan Ganda" else "-"
-
-        r1, r2, r3, r4 = st.columns([1.2, 2.2, 1.4, 2.2])
-        with r1:
-            st.markdown(f"**Soal {no_s} ({jenis_s})**")
-            st.caption(f"Maks: {poin_max_s:g} poin")
-        with r2:
-            if jenis_s == "Pilihan Ganda":
-                pilihan_jwb = st.selectbox(
-                    f"Jawaban Siswa No {no_s}",
-                    options=["-"] + opsi_huruf + ["Kosong", "Ganda"],
-                    key=f"man_jwb_pg_{no_s}",
-                )
-                default_poin_s = float(poin_max_s) if (kunci_s and pilihan_jwb == kunci_s) else 0.0
-            else:
-                pilihan_jwb = st.text_input(f"Jawaban Siswa No {no_s}", key=f"man_jwb_es_{no_s}")
-                default_poin_s = float(poin_max_s)
-        with r3:
-            poin_s = st.number_input(
-                f"Poin No {no_s}",
-                min_value=0.0,
-                max_value=float(poin_max_s),
-                value=float(st.session_state.get(f"man_poin_{no_s}", default_poin_s)),
-                step=0.5,
-                key=f"man_poin_{no_s}",
-            )
-        with r4:
-            catatan_s = st.text_input(f"Catatan No {no_s}", key=f"man_cat_{no_s}")
-
-        status_s = (
-            ("Benar" if poin_s >= poin_max_s and poin_max_s > 0 else "Salah")
-            if jenis_s == "Pilihan Ganda"
-            else ("Cocok" if poin_s >= poin_max_s and poin_max_s > 0 else ("Cukup Mendekati" if poin_s > 0 else "Tidak Cocok"))
-        )
-        detail_manual.append(
-            HasilNomor(
-                nomor=no_s,
-                jenis_soal=jenis_s,
-                jawaban_peserta=str(pilihan_jwb) if pilihan_jwb else "-",
-                kunci_jawaban=kunci_s or "-",
-                status=status_s,
-                tulisan_jelas=True,
-                poin_didapat=float(poin_s),
-                poin_maksimal=float(poin_max_s),
-                catatan_singkat=catatan_s.strip() or "Diisi manual",
-            )
-        )
-
-    st.markdown("</div>", unsafe_allow_html=True)
-    _, btn_mid, _ = st.columns([1, 2, 1])
-    with btn_mid:
-        simpan_manual = st.button("✅ HITUNG & SIMPAN PENILAIAN MANUAL", type="primary", use_container_width=True)
-
-    if simpan_manual:
-        tot_didapat = sum(x.poin_didapat for x in detail_manual)
-        tot_maks = sum(x.poin_maksimal for x in detail_manual)
-        nilai_bulat = int(round((tot_didapat / tot_maks) * 100)) if tot_maks > 0 else 0
-        eval_obj = EvaluasiLembar(
-            halaman_kosong=False,
-            nama_peserta=nama_siswa_manual.strip() or "Tidak tercantum",
-            nis_nisn=bersihkan_nis(nis_nisn_manual),
-            ringkasan_umum=ringkasan_manual.strip() or "Penilaian diinput secara manual.",
-            detail_soal=detail_manual,
-            total_poin_didapat=tot_didapat,
-            total_poin_maksimal=tot_maks,
-            nilai_skala_100=float(nilai_bulat),
-        )
-        st.session_state["hasil_evaluasi_tersimpan"] = [
-            {"filename": label_lembar_manual.strip() or "Lembar_Manual", "data": eval_obj.model_dump(), "error": None}
-        ]
-        st.rerun()
-
-hasil_list = st.session_state.get("hasil_evaluasi_tersimpan", [])
-if hasil_list:
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — Kelas {kelas_pilihan}</div>', unsafe_allow_html=True)
-
-    c_cari, c_urut = st.columns([2.2, 1.5])
-    with c_cari:
-        kata_cari_nama = st.text_input("Cari Nama Peserta:", placeholder="Ketik nama siswa untuk memfilter...")
-    with c_urut:
-        urutkan_berdasarkan = st.selectbox(
-            "Urutkan Rekap:",
-            options=["Sesuai Urutan Absen / Lembar", "Nama Peserta (A - Z)", "Nilai Tertinggi - Terendah"],
-        )
-
-    daftar_absen_rekap = gabungkan_daftar_absen(
-        muat_data_absen_file(file_absen),
-        parse_absen_dari_teks(daftar_absen_input),
-        st.session_state.get("absen_ai_resmi", []),
-    )
-
-    rekap_rows = []
-    for entry_idx, item_entry in enumerate(hasil_list):
-        fname = item_entry["filename"]
-        if item_entry.get("error"):
-            st.error(f"Gagal memeriksa **{fname}**: {item_entry['error']}")
-            continue
-
-        d = item_entry["data"]
-        nama_awal = d.get("nama_peserta", "Tidak tercantum")
-        nis_awal = bersihkan_nis(d.get("nis_nisn", "-"))
-
-        if daftar_absen_rekap:
-            nama_sinkron, nis_sinkron, _ = cocokkan_ke_absen_lengkap(nama_awal, nis_awal, daftar_absen_rekap)
-            nis_sinkron = bersihkan_nis(nis_sinkron)
-            if f"edit_nama_{entry_idx}" not in st.session_state:
-                nama_awal = nama_sinkron
-            if f"edit_nis_{entry_idx}" not in st.session_state and nis_sinkron != "-":
-                nis_awal = nis_sinkron
-
-        nama_tersimpan_edit = st.session_state.get(f"edit_nama_{entry_idx}", nama_awal)
-        nis_tersimpan_edit = bersihkan_nis(st.session_state.get(f"edit_nis_{entry_idx}", nis_awal))
-
-        if kata_cari_nama.strip() and kata_cari_nama.strip().lower() not in nama_tersimpan_edit.lower():
-            continue
-
-        detail_list = d.get("detail_soal", [])
-        tot_d_awal = sum(float(x.get("poin_didapat", 0)) for x in detail_list)
-        tot_m_awal = sum(float(x.get("poin_maksimal", 0)) for x in detail_list)
-        nilai_bulat_awal = int(round((tot_d_awal / tot_m_awal) * 100)) if tot_m_awal > 0 else 0
-        ada_samar = any(not x.get("tulisan_jelas", True) for x in detail_list)
-        tanda_samar = " · Perlu Cek Tulisan Samar" if ada_samar else ""
-
-        with st.expander(
-            f"{fname} — {nama_tersimpan_edit} (NIS/NISN: {nis_tersimpan_edit}) | Nilai: {nilai_bulat_awal} ({tot_d_awal:g}/{tot_m_awal:g} poin){tanda_samar}",
-            expanded=ada_samar or bool(kata_cari_nama.strip()) or (len(hasil_list) <= 3),
-        ):
-            e_col1, e_col2 = st.columns([2.2, 1.3])
-            with e_col1:
-                nama_edit = st.text_input("Nama Peserta:", value=nama_awal, key=f"edit_nama_{entry_idx}")
-            with e_col2:
-                nis_edit = st.text_input("NIS/NISN:", value=nis_awal, key=f"edit_nis_{entry_idx}")
-            st.caption(f"Ringkasan: {d.get('ringkasan_umum', '')}")
-
-            df_detail_edit = pd.DataFrame([
-                {
-                    "No": x.get("nomor"),
-                    "Jenis": x.get("jenis_soal"),
-                    "Jawaban Siswa": x.get("jawaban_peserta"),
-                    "Status": x.get("status"),
-                    "Poin Didapat": float(x.get("poin_didapat", 0)),
-                    "Poin Maks": float(x.get("poin_maksimal", 0)),
-                    "Catatan Guru": x.get("catatan_singkat", ""),
-                }
-                for x in detail_list
-            ])
-
-            edited_df = st.data_editor(
-                df_detail_edit,
-                use_container_width=True,
-                hide_index=True,
-                disabled=["No", "Jenis", "Poin Maks"],
-                key=f"editor_detail_{entry_idx}",
-            )
-
-            tot_d = float(edited_df["Poin Didapat"].sum()) if not edited_df.empty else 0.0
-            tot_m = float(edited_df["Poin Maks"].sum()) if not edited_df.empty else 0.0
-            nilai_bulat = int(round((tot_d / tot_m) * 100)) if tot_m > 0 else 0
-            nis_bersih_final = bersihkan_nis(nis_edit)
-            _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
-
-            rekap_rows.append({
-                "_idx_absen": idx_absen,
-                "NIS/NISN": nis_bersih_final,
-                "Nama Peserta": str(nama_edit).upper(),
-                "Total Poin": f"{tot_d:g}/{tot_m:g}",
-                "Nilai (0-100)": nilai_bulat,
-                "Status Baca": "Perlu Cek Tulisan Samar" if ada_samar else "Jelas",
-                "Ringkasan Evaluasi": d.get("ringkasan_umum", ""),
-            })
-
-    if rekap_rows:
-        st.markdown("---")
-        df_rekap = pd.DataFrame(rekap_rows)
-        if urutkan_berdasarkan == "Nama Peserta (A - Z)":
-            df_rekap = df_rekap.sort_values(by="Nama Peserta", ascending=True)
-        elif urutkan_berdasarkan == "Nilai Tertinggi - Terendah":
-            df_rekap = df_rekap.sort_values(by="Nilai (0-100)", ascending=False)
-        elif daftar_absen_rekap:
-            df_rekap = df_rekap.sort_values(by="_idx_absen", ascending=True)
-
-        df_rekap = df_rekap.drop(columns=["_idx_absen"]).reset_index(drop=True)
-        df_rekap.insert(0, "NO.", range(1, len(df_rekap) + 1))
-        df_rekap["Nama Peserta"] = df_rekap["Nama Peserta"].fillna("").astype(str).str.upper()
-        df_rekap["NIS/NISN"] = df_rekap["NIS/NISN"].fillna("-").astype(str)
-        st.dataframe(df_rekap, use_container_width=True, hide_index=True)
-
-        excel_bytes = buat_excel_rapi(
-            df_rekap,
-            sheet_title=f"Rekap {kelas_pilihan}",
-            kelas=kelas_pilihan,
-            tahun_ajaran=tahun_ajaran_aktif,
-            semester=semester_aktif,
-        )
-        st.download_button(
-            label="📥 Unduh Rekapitulasi Excel (.XLSX)",
-            data=excel_bytes,
-            file_name=f"Rekap_Nilai_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-        )
-
-    st.markdown("</div>", unsafe_allow_html=True)
