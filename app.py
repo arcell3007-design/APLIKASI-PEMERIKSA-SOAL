@@ -5,24 +5,27 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import random
 import re
 import smtplib
 import time
-from pathlib import Path
+import uuid
+
 import docx
-import pandas as pd
-import pypdf
-import streamlit as st
 from google import genai
 from google.genai import types
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+import pandas as pd
 from pydantic import BaseModel, Field
+import pypdf
+import streamlit as st
 
 KEY_FILE = Path(__file__).with_name("api_key.txt")
 USERS_FILE = Path(__file__).with_name("akun_pengguna.json")
+TOKENS_FILE = Path(__file__).with_name("reset_tokens.json")
 
 AKUN_DEFAULT = {
     "admin": {"email": "admin@gallaraya.sch.id", "password_plain": "gallaraya2026"},
@@ -39,79 +42,50 @@ def validasi_email(email: str) -> bool:
     return bool(re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email.strip()))
 
 
-def muat_semua_akun() -> dict[str, dict[str, str]]:
+def muat_semua_akun() -> dict[str, dict]:
     if not USERS_FILE.exists():
         data_awal = {}
         for uname, info in AKUN_DEFAULT.items():
             data_awal[uname] = {
                 "email": info["email"],
                 "password_hash": hash_password(info["password_plain"]),
+                "email_terkonfirmasi": True,
+                "kode_konfirmasi": "",
                 "dibuat_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
         simpan_semua_akun(data_awal)
         return data_awal
 
     try:
-        return json.loads(USERS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(USERS_FILE.read_text(encoding="utf-8"))
+        for _, info in data.items():
+            if "email_terkonfirmasi" not in info:
+                info["email_terkonfirmasi"] = True
+            if "kode_konfirmasi" not in info:
+                info["kode_konfirmasi"] = ""
+        return data
     except Exception:
         return {}
 
 
-def simpan_semua_akun(data_akun: dict[str, dict[str, str]]) -> None:
+def simpan_semua_akun(data_akun: dict[str, dict]) -> None:
     USERS_FILE.write_text(json.dumps(data_akun, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def daftar_akun_baru(username: str, email: str, password: str) -> tuple[bool, str]:
-    u_clean = username.strip().lower()
-    e_clean = email.strip().lower()
-
-    if not re.match(r"^[a-z0-9_.-]{3,25}$", u_clean):
-        return False, "Username harus 3-25 karakter (huruf kecil, angka, titik, atau underscore)."
-    if not validasi_email(e_clean):
-        return False, "Format alamat email tidak valid."
-    if len(password) < 6:
-        return False, "Kata sandi minimal 6 karakter."
-
-    semua_akun = muat_semua_akun()
-    if u_clean in semua_akun:
-        return False, f"Username '{u_clean}' sudah terdaftar. Silakan pilih username lain."
-
-    for info in semua_akun.values():
-        if info.get("email", "").strip().lower() == e_clean:
-            return False, f"Email '{e_clean}' sudah digunakan oleh akun lain."
-
-    semua_akun[u_clean] = {
-        "email": e_clean,
-        "password_hash": hash_password(password),
-        "dibuat_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    simpan_semua_akun(semua_akun)
-    return True, "Pendaftaran berhasil! Silakan masuk menggunakan username/email dan kata sandi Anda."
+def muat_token_reset() -> dict[str, dict]:
+    if not TOKENS_FILE.exists():
+        return {}
+    try:
+        return json.loads(TOKENS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
-def verifikasi_login_pengguna(identitas: str, password: str) -> tuple[bool, str]:
-    id_clean = identitas.strip().lower()
-    pass_hash = hash_password(password)
-    semua_akun = muat_semua_akun()
-
-    for uname, info in semua_akun.items():
-        email_tersimpan = info.get("email", "").strip().lower()
-        if id_clean in (uname, email_tersimpan) and info.get("password_hash") == pass_hash:
-            return True, uname.upper()
-
-    return False, ""
+def simpan_token_reset(data_token: dict[str, dict]) -> None:
+    TOKENS_FILE.write_text(json.dumps(data_token, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def cari_akun_by_email(email: str) -> tuple[str | None, dict[str, str] | None]:
-    e_clean = email.strip().lower()
-    semua_akun = muat_semua_akun()
-    for uname, info in semua_akun.items():
-        if info.get("email", "").strip().lower() == e_clean:
-            return uname, info
-    return None, None
-
-
-def kirim_kode_reset_email(email_tujuan: str, username: str, kode_otp: str) -> tuple[bool, str]:
+def ambil_konfigurasi_smtp() -> tuple[str, int, str, str]:
     smtp_host = ""
     smtp_port = 587
     smtp_user = ""
@@ -130,46 +104,243 @@ def kirim_kode_reset_email(email_tujuan: str, username: str, kode_otp: str) -> t
     smtp_port = int(os.getenv("SMTP_PORT", str(smtp_port)))
     smtp_user = smtp_user or os.getenv("SMTP_USER", "").strip()
     smtp_pass = smtp_pass or os.getenv("SMTP_PASS", "").strip()
+    return smtp_host, smtp_port, smtp_user, smtp_pass
 
+
+def ambil_base_url() -> str:
+    base_url = ""
+    try:
+        if "app" in st.secrets:
+            base_url = str(st.secrets["app"].get("base_url", "")).strip()
+    except Exception:
+        pass
+    base_url = base_url or os.getenv("APP_BASE_URL", "").strip()
+    if not base_url:
+        base_url = "http://localhost:8501"
+    return base_url.rstrip("/")
+
+
+def kirim_email_html(email_tujuan: str, subjek: str, teks_polos: str, html_body: str) -> tuple[bool, str]:
+    smtp_host, smtp_port, smtp_user, smtp_pass = ambil_konfigurasi_smtp()
     if not (smtp_host and smtp_user and smtp_pass):
-        return True, f"SIMULASI:{kode_otp}"
+        return True, "SIMULASI"
 
     try:
         msg = EmailMessage()
-        msg["Subject"] = "Kode Reset Kata Sandi - Pemeriksa Soal PONPES AR-RAHMAN DDI GALLA RAYA"
+        msg["Subject"] = subjek
         msg["From"] = smtp_user
         msg["To"] = email_tujuan
-        msg.set_content(
-            f"Assalamu'alaikum {username.upper()},\n\n"
-            f"Kami menerima permintaan reset kata sandi untuk akun Anda.\n"
-            f"Kode Verifikasi (OTP) Anda adalah: {kode_otp}\n\n"
-            f"Kode ini berlaku selama 10 menit. Abaikan email ini jika Anda tidak meminta reset password.\n\n"
-            f"Salam,\nAdmin Pemeriksa Soal PONPES AR-RAHMAN DDI GALLA RAYA"
-        )
+        msg.set_content(teks_polos)
+        msg.add_alternative(html_body, subtype="html")
 
         with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
             server.starttls()
             server.login(smtp_user, smtp_pass)
             server.send_message(msg)
 
-        return True, f"Kode verifikasi telah dikirim ke email {email_tujuan}. Silakan cek kotak masuk atau folder Spam."
+        return True, "TERKIRIM"
     except Exception as e:
-        return False, f"Gagal mengirim email reset: {e}"
+        return False, f"Gagal mengirim email: {e}"
 
 
-def reset_password_pengguna(email: str, password_baru: str) -> tuple[bool, str]:
+def cari_akun_by_email(email: str) -> tuple[str | None, dict | None]:
+    e_clean = email.strip().lower()
+    semua_akun = muat_semua_akun()
+    for uname, info in semua_akun.items():
+        if info.get("email", "").strip().lower() == e_clean:
+            return uname, info
+    return None, None
+
+
+def buat_akun_menunggu_konfirmasi(username: str, email: str, password: str) -> tuple[bool, str, str]:
+    u_clean = username.strip().lower()
+    e_clean = email.strip().lower()
+
+    if not re.match(r"^[a-z0-9_.-]{3,25}$", u_clean):
+        return False, "Username harus 3-25 karakter (huruf kecil, angka, titik, atau underscore).", ""
+    if not validasi_email(e_clean):
+        return False, "Format alamat email tidak valid.", ""
+    if len(password) < 6:
+        return False, "Kata sandi minimal 6 karakter.", ""
+
+    semua_akun = muat_semua_akun()
+    if u_clean in semua_akun:
+        return False, f"Username '{u_clean}' sudah terdaftar. Silakan pilih username lain.", ""
+
+    for info in semua_akun.values():
+        if info.get("email", "").strip().lower() == e_clean:
+            return False, f"Email '{e_clean}' sudah digunakan oleh akun lain.", ""
+
+    kode_konf = f"{random.randint(100000, 999999)}"
+    semua_akun[u_clean] = {
+        "email": e_clean,
+        "password_hash": hash_password(password),
+        "email_terkonfirmasi": False,
+        "kode_konfirmasi": kode_konf,
+        "dibuat_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    simpan_semua_akun(semua_akun)
+
+    link_konf = f"{ambil_base_url()}/?konfirmasi={kode_konf}"
+    teks_polos = (
+        f"Kepada {u_clean.upper()},\n\n"
+        f"Silakan konfirmasi email Anda agar akun aktif dan dapat digunakan untuk login maupun reset password.\n"
+        f"Kode Konfirmasi: {kode_konf}\n"
+        f"Link Konfirmasi: {link_konf}\n"
+    )
+    html_body = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 10px;">
+        <h3 style="color: #067655; margin-top: 0;">Konfirmasi Akun - PONPES AR-RAHMAN DDI GALLA RAYA</h3>
+        <p>Kepada <strong>{u_clean.upper()}</strong>,</p>
+        <p>Terima kasih telah mendaftar. Silakan klik tombol di bawah ini untuk mengonfirmasi email dan mengaktifkan akun Anda:</p>
+        <p style="text-align: center; margin: 24px 0;">
+            <a href="{link_konf}" style="background-color: #15803D; color: #ffffff; padding: 11px 22px; text-decoration: none; border-radius: 6px; font-weight: bold;">
+                Konfirmasi Email
+            </a>
+        </p>
+        <p style="font-size: 13px; color: #475569;">Kode konfirmasi manual: <strong>{kode_konf}</strong></p>
+    </div>
+    """
+
+    ok, status = kirim_email_html(
+        email_tujuan=e_clean,
+        subjek="Konfirmasi Pendaftaran Akun - Pemeriksa Soal",
+        teks_polos=teks_polos,
+        html_body=html_body,
+    )
+    if not ok:
+        return False, status, ""
+    if status == "SIMULASI":
+        return True, "Pendaftaran berhasil! Konfirmasi email untuk mengaktifkan akun dan masuk ke halaman login.", f"{kode_konf}|{link_konf}"
+    return True, f"Kami sudah mengirim surel konfirmasi ke {e_clean}. Setelah dikonfirmasi, Anda akan diarahkan ke halaman login.", ""
+
+
+def konfirmasi_akun_dengan_kode(kode_in: str) -> tuple[bool, str, str]:
+    k_clean = kode_in.strip()
+    if not k_clean:
+        return False, "Masukkan kode konfirmasi dari email.", ""
+
+    semua_akun = muat_semua_akun()
+    for uname, info in semua_akun.items():
+        if info.get("kode_konfirmasi") == k_clean:
+            info["email_terkonfirmasi"] = True
+            info["kode_konfirmasi"] = ""
+            info["dikonfirmasi_pada"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            simpan_semua_akun(semua_akun)
+            return True, f"Email untuk akun '{uname}' berhasil dikonfirmasi! Silakan masuk.", info.get("email", "")
+
+    return False, "Kode konfirmasi tidak valid atau sudah digunakan.", ""
+
+
+def verifikasi_login_pengguna(identitas: str, password: str) -> tuple[bool, str, str]:
+    id_clean = identitas.strip().lower()
+    pass_hash = hash_password(password)
+    semua_akun = muat_semua_akun()
+
+    for uname, info in semua_akun.items():
+        email_tersimpan = info.get("email", "").strip().lower()
+        if id_clean in (uname, email_tersimpan) and info.get("password_hash") == pass_hash:
+            if not info.get("email_terkonfirmasi", True):
+                return (
+                    False,
+                    "",
+                    "Email akun ini belum dikonfirmasi. Silakan cek email konfirmasi terlebih dahulu.",
+                )
+            return True, uname.upper(), ""
+
+    return False, "", "Username/email atau kata sandi tidak sesuai."
+
+
+def buat_dan_kirim_link_reset(email: str) -> tuple[bool, str, str]:
+    e_clean = email.strip().lower()
+    if not validasi_email(e_clean):
+        return False, "Format alamat email tidak valid.", ""
+
+    uname, info = cari_akun_by_email(e_clean)
+    if not uname or not info:
+        return False, "Email tersebut tidak terdaftar pada sistem.", ""
+    if not info.get("email_terkonfirmasi", True):
+        return False, "Email ini belum dikonfirmasi. Silakan konfirmasi email pendaftaran terlebih dahulu.", ""
+
+    token = uuid.uuid4().hex
+    tokens = muat_token_reset()
+    tokens[token] = {
+        "username": uname,
+        "email": e_clean,
+        "dibuat_pada": time.time(),
+        "digunakan": False,
+    }
+    simpan_token_reset(tokens)
+
+    link_reset = f"{ambil_base_url()}/?reset_token={token}"
+    teks_polos = (
+        f"Kepada {uname.upper()},\n\n"
+        f"Anda mendapatkan email ini karena kami menerima permohonan reset password untuk akun anda.\n"
+        f"Silakan buka tautan berikut untuk membuat password baru:\n{link_reset}\n\n"
+        f"Jika anda tidak merasa melakukan permohonan reset password, silakan abaikan email ini.\n"
+    )
+    html_body = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 22px; border: 1px solid #e2e8f0; border-radius: 10px;">
+        <p style="margin-top: 0;">Kepada <strong>{uname.upper()}</strong>,</p>
+        <p>Anda mendapatkan email ini karena kami menerima permohonan reset password untuk akun anda.</p>
+        <p style="text-align: center; margin: 24px 0;">
+            <a href="{link_reset}" style="background-color: #15803D; color: #ffffff; padding: 11px 22px; text-decoration: none; border-radius: 6px; font-weight: bold;">
+                Reset Password
+            </a>
+        </p>
+        <p style="color: #475569; font-size: 13px;">Jika anda tidak merasa melakukan permohonan reset password, silakan abaikan email ini.</p>
+        <p style="margin-bottom: 0; font-size: 13px;">Hormat Kami,<br><strong>PONPES AR-RAHMAN DDI GALLA RAYA</strong></p>
+    </div>
+    """
+
+    ok, status = kirim_email_html(
+        email_tujuan=e_clean,
+        subjek="Reset Password Akun - Pemeriksa Soal",
+        teks_polos=teks_polos,
+        html_body=html_body,
+    )
+    if not ok:
+        return False, status, ""
+    if status == "SIMULASI":
+        return True, "Kami sudah mengirimkan surel yang berisi tautan untuk mereset kata sandi Anda!", link_reset
+    return True, "Kami sudah mengirimkan surel yang berisi tautan untuk mereset kata sandi Anda!", ""
+
+
+def validasi_token_reset(token: str) -> tuple[bool, str, str]:
+    t_clean = token.strip()
+    tokens = muat_token_reset()
+    info_t = tokens.get(t_clean)
+    if not info_t:
+        return False, "Tautan reset password tidak valid.", ""
+    if info_t.get("digunakan"):
+        return False, "Tautan reset password ini sudah digunakan.", ""
+    if time.time() - float(info_t.get("dibuat_pada", 0)) > 900:
+        return False, "Tautan reset password sudah kedaluwarsa. Silakan minta ulang.", ""
+    return True, "", info_t.get("email", "")
+
+
+def simpan_password_baru_by_token(token: str, password_baru: str) -> tuple[bool, str, str]:
+    ok_t, msg_t, email_t = validasi_token_reset(token)
+    if not ok_t:
+        return False, msg_t, ""
     if len(password_baru) < 6:
-        return False, "Kata sandi baru minimal 6 karakter."
+        return False, "Password baru minimal 6 karakter.", ""
 
-    uname, _ = cari_akun_by_email(email)
+    uname, _ = cari_akun_by_email(email_t)
     if not uname:
-        return False, "Akun dengan email tersebut tidak ditemukan."
+        return False, "Akun tidak ditemukan.", ""
 
     semua_akun = muat_semua_akun()
     semua_akun[uname]["password_hash"] = hash_password(password_baru)
     semua_akun[uname]["diperbarui_pada"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     simpan_semua_akun(semua_akun)
-    return True, f"Kata sandi untuk akun '{uname}' berhasil diperbarui! Silakan login dengan kata sandi baru."
+
+    tokens = muat_token_reset()
+    if token.strip() in tokens:
+        tokens[token.strip()]["digunakan"] = True
+        simpan_token_reset(tokens)
+
+    return True, "Password berhasil diubah! Silakan masuk menggunakan password baru Anda.", email_t
 
 
 def deteksi_periode_otomatis(tanggal: datetime | None = None) -> tuple[str, str]:
@@ -471,7 +642,8 @@ def cocokkan_ke_absen_lengkap(
         skor_token = 0.0
         if token_terbaca and token_absen:
             cocok_kata = sum(
-                1 for t1 in token_terbaca
+                1
+                for t1 in token_terbaca
                 if any(difflib.SequenceMatcher(None, t1, t2).ratio() >= 0.72 for t2 in token_absen)
             )
             skor_token = cocok_kata / max(len(token_terbaca), 1)
@@ -683,596 +855,674 @@ if "hasil_evaluasi_tersimpan" not in st.session_state:
     st.session_state["hasil_evaluasi_tersimpan"] = []
 if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
-if "reset_email_target" not in st.session_state:
-    st.session_state["reset_email_target"] = ""
-if "reset_otp_kode" not in st.session_state:
-    st.session_state["reset_otp_kode"] = ""
-if "reset_otp_waktu" not in st.session_state:
-    st.session_state["reset_otp_waktu"] = 0.0
+if "auth_view" not in st.session_state:
+    st.session_state["auth_view"] = "login"
+if "login_prefill_id" not in st.session_state:
+    st.session_state["login_prefill_id"] = ""
+if "auth_banner_msg" not in st.session_state:
+    st.session_state["auth_banner_msg"] = ""
+if "reset_sent_msg" not in st.session_state:
+    st.session_state["reset_sent_msg"] = ""
+if "reset_sim_link" not in st.session_state:
+    st.session_state["reset_sim_link"] = ""
+if "active_reset_token" not in st.session_state:
+    st.session_state["active_reset_token"] = ""
+if "active_reset_email" not in st.session_state:
+    st.session_state["active_reset_email"] = ""
+if "pending_konfirmasi_email" not in st.session_state:
+    st.session_state["pending_konfirmasi_email"] = ""
+if "pending_konfirmasi_sim" not in st.session_state:
+    st.session_state["pending_konfirmasi_sim"] = ""
+
+kode_konf_url = st.query_params.get("konfirmasi", "")
+if kode_konf_url:
+    ok_k, msg_k, email_k = konfirmasi_akun_dengan_kode(str(kode_konf_url))
+    st.query_params.clear()
+    st.session_state["auth_view"] = "login"
+    st.session_state["pending_konfirmasi_email"] = ""
+    st.session_state["pending_konfirmasi_sim"] = ""
+    if ok_k:
+        st.session_state["login_prefill_id"] = email_k
+        st.session_state["auth_banner_msg"] = msg_k
+    else:
+        st.session_state["auth_banner_msg"] = f"ERROR:{msg_k}"
+
+token_reset_url = st.query_params.get("reset_token", "")
+if token_reset_url:
+    ok_t, msg_t, email_t = validasi_token_reset(str(token_reset_url))
+    st.query_params.clear()
+    if ok_t:
+        st.session_state["active_reset_token"] = str(token_reset_url)
+        st.session_state["active_reset_email"] = email_t
+        st.session_state["auth_view"] = "new_password"
+        st.session_state["auth_banner_msg"] = ""
+    else:
+        st.session_state["auth_view"] = "forgot"
+        st.session_state["auth_banner_msg"] = f"ERROR:{msg_t}"
 
 
 def tampilkan_halaman_login():
-    st.markdown("""
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    st.markdown(
+        """
+        <style>
+            @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
-        html, body, [data-testid="stAppViewContainer"] {
-            font-family: 'Plus Jakarta Sans', sans-serif !important;
-            background:
-                radial-gradient(circle at 18% 35%, rgba(163, 230, 53, 0.22) 0%, transparent 28%),
-                radial-gradient(circle at 85% 78%, rgba(52, 211, 153, 0.24) 0%, transparent 32%),
-                linear-gradient(135deg, #067655 0%, #0E8A68 50%, #055E43 100%) !important;
-        }
+            html, body, [data-testid="stAppViewContainer"] {
+                font-family: 'Plus Jakarta Sans', sans-serif !important;
+                background:
+                    radial-gradient(circle at 18% 35%, rgba(163, 230, 53, 0.22) 0%, transparent 28%),
+                    radial-gradient(circle at 85% 78%, rgba(52, 211, 153, 0.24) 0%, transparent 32%),
+                    linear-gradient(135deg, #067655 0%, #0E8A68 50%, #055E43 100%) !important;
+            }
 
-        [data-testid="stHeader"],
-        #MainMenu,
-        section[data-testid="stSidebar"] {
-            display: none !important;
-        }
+            [data-testid="stHeader"],
+            #MainMenu,
+            section[data-testid="stSidebar"] {
+                display: none !important;
+            }
 
-        .block-container {
-            padding-top: 2rem !important;
-            padding-bottom: 2rem !important;
-            max-width: 1100px !important;
-        }
+            .block-container {
+                padding-top: 2rem !important;
+                padding-bottom: 2rem !important;
+                max-width: 1100px !important;
+            }
 
-        .auth-card-header {
-            background-color: #FFFFFF;
-            border-radius: 18px 18px 0 0;
-            padding: 26px 28px 14px 28px;
-            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
-            border: 1px solid rgba(255, 255, 255, 0.85);
-            border-bottom: none;
-        }
+            .card-putih {
+                background-color: #FFFFFF;
+                border-radius: 18px;
+                padding: 32px 30px 26px 30px;
+                box-shadow: 0 20px 45px rgba(0, 0, 0, 0.22);
+                border: 1px solid rgba(255, 255, 255, 0.85);
+            }
 
-        div[data-testid="stTabs"] {
-            background-color: #FFFFFF !important;
-            border-radius: 0 0 18px 18px !important;
-            padding: 6px 28px 26px 28px !important;
-            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.22) !important;
-            border: 1px solid rgba(255, 255, 255, 0.85) !important;
-            border-top: none !important;
-        }
+            .judul-lupa {
+                font-size: 26px;
+                font-weight: 800;
+                color: #0F172A;
+                margin: 0 0 8px 0;
+            }
+            .subjudul-lupa {
+                font-size: 14px;
+                color: #475569;
+                margin: 0 0 22px 0;
+            }
+            .label-field {
+                font-size: 13.5px;
+                font-weight: 600;
+                color: #1E293B;
+                margin-bottom: 6px;
+            }
+            .notif-terkirim {
+                background-color: #F3E8FF;
+                border: 1px solid #E9D5FF;
+                color: #9D174D;
+                border-radius: 8px;
+                padding: 12px 14px;
+                font-size: 13.5px;
+                margin-bottom: 18px;
+                line-height: 1.5;
+            }
 
-        div[data-testid="stTabs"] button[role="tab"] {
-            font-weight: 700 !important;
-            font-size: 13.5px !important;
-            color: #475569 !important;
-        }
-        div[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-            color: #067655 !important;
-        }
+            div[data-testid="stForm"] {
+                background-color: transparent !important;
+                border: none !important;
+                padding: 0 !important;
+                box-shadow: none !important;
+            }
 
-        div[data-testid="stForm"] {
-            background-color: transparent !important;
-            border: none !important;
-            padding: 8px 0 0 0 !important;
-            box-shadow: none !important;
-        }
+            div[data-testid="stForm"] input {
+                background-color: #EEF4FF !important;
+                color: #0F172A !important;
+                border: 1.5px solid #CBD5E1 !important;
+                border-radius: 999px !important;
+                padding: 11px 18px !important;
+                font-size: 14px !important;
+            }
+            div[data-testid="stForm"] input:focus {
+                border-color: #15803D !important;
+                box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.15) !important;
+            }
 
-        .login-logo {
-            text-align: center;
-            margin-bottom: 8px;
-        }
-        .login-badge-icon {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 50px;
-            height: 50px;
-            border-radius: 14px;
-            background: linear-gradient(135deg, #06B6D4 0%, #067655 100%);
-            color: #FFFFFF;
-            font-size: 24px;
-            font-weight: 800;
-            box-shadow: 0 6px 14px rgba(6, 118, 85, 0.25);
-        }
-        .login-brand-text {
-            font-size: 18px;
-            font-weight: 800;
-            color: #0891B2;
-            letter-spacing: 0.5px;
-            margin-left: 8px;
-            vertical-align: middle;
-        }
-        .login-heading {
-            font-size: 20px;
-            font-weight: 800;
-            color: #0F172A;
-            margin: 10px 0 2px 0;
-            text-align: center;
-        }
-        .login-sub {
-            font-size: 12.5px;
-            color: #64748B;
-            margin: 0;
-            text-align: center;
-        }
+            div[data-testid="stFormSubmitButton"] button {
+                background-color: #15803D !important;
+                color: #FFFFFF !important;
+                font-weight: 700 !important;
+                font-size: 15px !important;
+                border-radius: 999px !important;
+                padding: 11px 22px !important;
+                border: none !important;
+                margin-top: 8px !important;
+                box-shadow: 0 6px 14px rgba(21, 128, 61, 0.25) !important;
+            }
+            div[data-testid="stFormSubmitButton"] button:hover {
+                background-color: #166534 !important;
+            }
 
-        div[data-testid="stForm"] label p,
-        div[data-testid="stTabs"] label p {
-            font-size: 13px !important;
-            font-weight: 600 !important;
-            color: #1E293B !important;
-        }
+            .link-kembali-wrap button {
+                background: transparent !important;
+                border: none !important;
+                box-shadow: none !important;
+                color: #15803D !important;
+                font-weight: 700 !important;
+                font-size: 14px !important;
+                padding: 4px 8px !important;
+            }
+            .link-kembali-wrap button:hover {
+                text-decoration: underline !important;
+                background: transparent !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
-        div[data-testid="stForm"] input,
-        div[data-testid="stTabs"] input {
-            background-color: #EEF4FF !important;
-            color: #0F172A !important;
-            border: 1.5px solid #CBD5E1 !important;
-            border-radius: 999px !important;
-            padding: 10px 16px !important;
-            font-size: 14px !important;
-        }
-        div[data-testid="stForm"] input:focus,
-        div[data-testid="stTabs"] input:focus {
-            border-color: #067655 !important;
-            box-shadow: 0 0 0 3px rgba(6, 118, 85, 0.15) !important;
-        }
+    view = st.session_state["auth_view"]
+    _, col_tengah, _ = st.columns([1.15, 1.35, 1.15])
 
-        div[data-testid="stFormSubmitButton"] button {
-            background-color: #067655 !important;
-            color: #FFFFFF !important;
-            font-weight: 700 !important;
-            font-size: 14px !important;
-            border-radius: 999px !important;
-            padding: 10px 20px !important;
-            border: none !important;
-            margin-top: 6px !important;
-            box-shadow: 0 6px 14px rgba(6, 118, 85, 0.28) !important;
-        }
-        div[data-testid="stFormSubmitButton"] button:hover {
-            background-color: #055E43 !important;
-        }
-
-        .login-info-box {
-            background-color: #EFF6FF;
-            border: 1px solid #93C5FD;
-            border-radius: 12px;
-            padding: 11px 14px;
-            font-size: 12px;
-            color: #1D4ED8;
-            line-height: 1.5;
-            margin-top: 12px;
-        }
-        .login-footer {
-            text-align: center;
-            font-size: 11.5px;
-            color: #64748B;
-            margin-top: 14px;
-        }
-    </style>
-    """, unsafe_allow_html=True)
-
-    _, col_tengah, _ = st.columns([1.05, 1.45, 1.05])
     with col_tengah:
-        st.markdown(
-            """
-            <div class="auth-card-header">
-                <div class="login-logo">
-                    <span class="login-badge-icon">📝</span>
-                    <span class="login-brand-text">PEMERIKSA SOAL</span>
-                </div>
-                <div class="login-heading">Portal Guru & Operator Madrasah</div>
-                <div class="login-sub">PONPES AR-RAHMAN DDI GALLA RAYA · Kec. Mandalle</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        if st.session_state.get("auth_banner_msg"):
+            msg_b = st.session_state["auth_banner_msg"]
+            st.session_state["auth_banner_msg"] = ""
+            if msg_b.startswith("ERROR:"):
+                st.error(msg_b.replace("ERROR:", "", 1))
+            else:
+                st.success(msg_b)
 
-        tab_masuk, tab_daftar, tab_reset = st.tabs(["↪ Masuk", "📝 Daftar Akun", "🔑 Lupa Kata Sandi"])
+        if view == "forgot":
+            st.markdown('<div class="card-putih">', unsafe_allow_html=True)
+            st.markdown('<div class="judul-lupa">Lupa Password?</div>', unsafe_allow_html=True)
+            st.markdown('<div class="subjudul-lupa">Masukkan Email anda untuk reset password</div>', unsafe_allow_html=True)
 
-        with tab_masuk:
-            with st.form("form_login_madrasah"):
-                username_in = st.text_input(
-                    "Username atau Email Terdaftar",
-                    placeholder="Masukkan username atau email Anda",
+            if st.session_state.get("reset_sent_msg"):
+                st.markdown(
+                    f'<div class="notif-terkirim">{st.session_state["reset_sent_msg"]}</div>',
+                    unsafe_allow_html=True,
                 )
-                password_in = st.text_input(
-                    "Kata Sandi",
+                if st.session_state.get("reset_sim_link"):
+                    st.caption(f"Mode uji coba (SMTP belum diatur) · Tautan reset: {st.session_state['reset_sim_link']}")
+                    if st.button("🔗 Buka Halaman Buat Password Baru Sekarang", use_container_width=True):
+                        tok = st.session_state["reset_sim_link"].split("reset_token=")[-1]
+                        st.query_params["reset_token"] = tok
+                        st.rerun()
+
+            with st.form("form_lupa_password_email"):
+                st.markdown('<div class="label-field">Email</div>', unsafe_allow_html=True)
+                email_in = st.text_input(
+                    "Email",
+                    placeholder="Masukkan Email",
+                    label_visibility="collapsed",
+                )
+                klik_kirim = st.form_submit_button("Kirim", use_container_width=True)
+
+                if klik_kirim:
+                    if not email_in.strip():
+                        st.warning("Silakan masukkan alamat email Anda.")
+                    else:
+                        ok_r, msg_r, sim_link = buat_dan_kirim_link_reset(email_in)
+                        if ok_r:
+                            st.session_state["reset_sent_msg"] = msg_r
+                            st.session_state["reset_sim_link"] = sim_link
+                            st.rerun()
+                        else:
+                            st.session_state["reset_sent_msg"] = ""
+                            st.session_state["reset_sim_link"] = ""
+                            st.error(msg_r)
+
+            st.markdown('<div class="link-kembali-wrap" style="text-align:center; margin-top:10px;">', unsafe_allow_html=True)
+            if st.button("← Kembali Ke Halaman Login"):
+                st.session_state["reset_sent_msg"] = ""
+                st.session_state["reset_sim_link"] = ""
+                st.session_state["auth_view"] = "login"
+                st.rerun()
+            st.markdown("</div></div>", unsafe_allow_html=True)
+
+        elif view == "new_password":
+            st.markdown('<div class="card-putih">', unsafe_allow_html=True)
+            st.markdown('<div class="judul-lupa">Buat Password Baru</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="subjudul-lupa">Kami menerima permintaan reset password. Silakan masukkan password baru anda!</div>',
+                unsafe_allow_html=True,
+            )
+
+            with st.form("form_buat_password_baru"):
+                st.markdown('<div class="label-field">Email</div>', unsafe_allow_html=True)
+                st.text_input(
+                    "Email",
+                    value=st.session_state.get("active_reset_email", ""),
+                    disabled=True,
+                    label_visibility="collapsed",
+                )
+                st.markdown('<div class="label-field" style="margin-top:10px;">Password Baru</div>', unsafe_allow_html=True)
+                pass_baru = st.text_input(
+                    "Password Baru",
                     type="password",
-                    placeholder="Masukkan kata sandi",
+                    placeholder="Masukkan Password Baru",
+                    label_visibility="collapsed",
                 )
-                klik_masuk = st.form_submit_button("↪ Masuk ke Sistem", use_container_width=True)
+                st.markdown('<div class="label-field" style="margin-top:10px;">Konfirmasi Password</div>', unsafe_allow_html=True)
+                pass_konf = st.text_input(
+                    "Konfirmasi Password",
+                    type="password",
+                    placeholder="Konfirmasi password",
+                    label_visibility="collapsed",
+                )
+                klik_ubah = st.form_submit_button("Ubah Password", use_container_width=True)
 
-                if klik_masuk:
-                    berhasil, nama_user = verifikasi_login_pengguna(username_in, password_in)
-                    if berhasil:
+                if klik_ubah:
+                    if pass_baru != pass_konf:
+                        st.error("Password baru dan konfirmasi password tidak sama.")
+                    else:
+                        ok_s, msg_s, email_s = simpan_password_baru_by_token(
+                            st.session_state.get("active_reset_token", ""),
+                            pass_baru,
+                        )
+                        if ok_s:
+                            st.session_state["active_reset_token"] = ""
+                            st.session_state["active_reset_email"] = ""
+                            st.session_state["reset_sent_msg"] = ""
+                            st.session_state["reset_sim_link"] = ""
+                            st.session_state["login_prefill_id"] = email_s
+                            st.session_state["auth_banner_msg"] = msg_s
+                            st.session_state["auth_view"] = "login"
+                            st.rerun()
+                        else:
+                            st.error(msg_s)
+
+            st.markdown('<div class="link-kembali-wrap" style="text-align:center; margin-top:10px;">', unsafe_allow_html=True)
+            if st.button("← Kembali Ke Halaman Login"):
+                st.session_state["active_reset_token"] = ""
+                st.session_state["active_reset_email"] = ""
+                st.session_state["auth_view"] = "login"
+                st.rerun()
+            st.markdown("</div></div>", unsafe_allow_html=True)
+
+        elif view == "register":
+            st.markdown('<div class="card-putih">', unsafe_allow_html=True)
+            st.markdown('<div class="judul-lupa">Daftar Akun Baru</div>', unsafe_allow_html=True)
+            st.markdown('<div class="subjudul-lupa">Buat username, daftarkan email aktif, dan atur password</div>', unsafe_allow_html=True)
+
+            if st.session_state.get("pending_konfirmasi_email"):
+                email_p = st.session_state["pending_konfirmasi_email"]
+                sim_p = st.session_state.get("pending_konfirmasi_sim", "")
+                st.info(f"Konfirmasi email untuk **{email_p}** agar akun aktif dan bisa digunakan.")
+                if sim_p:
+                    kode_sim, link_sim = sim_p.split("|", 1)
+                    st.caption(f"Kode konfirmasi uji coba: **{kode_sim}**")
+                    if st.button("🔗 Klik Link Konfirmasi Email & Ke Halaman Login", use_container_width=True):
+                        tok_k = link_sim.split("konfirmasi=")[-1]
+                        st.query_params["konfirmasi"] = tok_k
+                        st.rerun()
+
+                with st.form("form_konfirmasi_kode_daftar"):
+                    kode_in = st.text_input("Kode Konfirmasi Email", placeholder="Masukkan 6 digit kode konfirmasi")
+                    klik_konf = st.form_submit_button("Konfirmasi & Ke Halaman Login", use_container_width=True)
+                    if klik_konf:
+                        ok_c, msg_c, em_c = konfirmasi_akun_dengan_kode(kode_in)
+                        if ok_c:
+                            st.session_state["pending_konfirmasi_email"] = ""
+                            st.session_state["pending_konfirmasi_sim"] = ""
+                            st.session_state["login_prefill_id"] = em_c or email_p
+                            st.session_state["auth_banner_msg"] = msg_c
+                            st.session_state["auth_view"] = "login"
+                            st.rerun()
+                        else:
+                            st.error(msg_c)
+            else:
+                with st.form("form_daftar_akun_baru"):
+                    st.markdown('<div class="label-field">Username</div>', unsafe_allow_html=True)
+                    u_reg = st.text_input("Username", placeholder="Masukkan username", label_visibility="collapsed")
+                    st.markdown('<div class="label-field" style="margin-top:8px;">Email</div>', unsafe_allow_html=True)
+                    e_reg = st.text_input("Email", placeholder="Masukkan email aktif", label_visibility="collapsed")
+                    st.markdown('<div class="label-field" style="margin-top:8px;">Password</div>', unsafe_allow_html=True)
+                    p_reg = st.text_input("Password", type="password", placeholder="Minimal 6 karakter", label_visibility="collapsed")
+                    st.markdown('<div class="label-field" style="margin-top:8px;">Konfirmasi Password</div>', unsafe_allow_html=True)
+                    p_reg2 = st.text_input("Konfirmasi Password", type="password", placeholder="Ulangi password", label_visibility="collapsed")
+                    klik_reg = st.form_submit_button("Daftar & Kirim Email Konfirmasi", use_container_width=True)
+
+                    if klik_reg:
+                        if not u_reg.strip() or not e_reg.strip() or not p_reg:
+                            st.warning("Semua kolom pendaftaran wajib diisi.")
+                        elif p_reg != p_reg2:
+                            st.error("Konfirmasi password tidak sama.")
+                        else:
+                            ok_d, msg_d, sim_d = buat_akun_menunggu_konfirmasi(u_reg, e_reg, p_reg)
+                            if ok_d:
+                                st.session_state["pending_konfirmasi_email"] = e_reg.strip().lower()
+                                st.session_state["pending_konfirmasi_sim"] = sim_d
+                                st.session_state["auth_banner_msg"] = msg_d
+                                st.rerun()
+                            else:
+                                st.error(msg_d)
+
+            st.markdown('<div class="link-kembali-wrap" style="text-align:center; margin-top:10px;">', unsafe_allow_html=True)
+            if st.button("← Kembali Ke Halaman Login"):
+                st.session_state["auth_view"] = "login"
+                st.rerun()
+            st.markdown("</div></div>", unsafe_allow_html=True)
+
+        else:
+            st.markdown('<div class="card-putih">', unsafe_allow_html=True)
+            st.markdown('<div class="judul-lupa">Masuk Ke Sistem</div>', unsafe_allow_html=True)
+            st.markdown('<div class="subjudul-lupa">PONPES AR-RAHMAN DDI GALLA RAYA · Kec. Mandalle</div>', unsafe_allow_html=True)
+
+            with st.form("form_login_utama"):
+                st.markdown('<div class="label-field">Username atau Email</div>', unsafe_allow_html=True)
+                id_login = st.text_input(
+                    "Username atau Email",
+                    value=st.session_state.get("login_prefill_id", ""),
+                    placeholder="Masukkan username atau email",
+                    label_visibility="collapsed",
+                )
+                st.markdown('<div class="label-field" style="margin-top:8px;">Password</div>', unsafe_allow_html=True)
+                pw_login = st.text_input(
+                    "Password",
+                    type="password",
+                    placeholder="Masukkan password",
+                    label_visibility="collapsed",
+                )
+                klik_login = st.form_submit_button("Masuk", use_container_width=True)
+
+                if klik_login:
+                    ok_l, user_l, err_l = verifikasi_login_pengguna(id_login, pw_login)
+                    if ok_l:
                         st.session_state["sudah_login"] = True
-                        st.session_state["user_aktif"] = nama_user
+                        st.session_state["user_aktif"] = user_l
+                        st.session_state["login_prefill_id"] = ""
                         st.rerun()
                     else:
-                        st.error("Username/email atau kata sandi tidak sesuai. Silakan daftar akun terlebih dahulu jika belum memiliki akun.")
+                        st.error(err_l)
 
-            st.markdown(
-                """
-                <div class="login-info-box">
-                    ℹ️ Belum punya akun? Pilih tab <strong>Daftar Akun</strong> di atas untuk membuat username, mendaftarkan email aktif, dan mengatur kata sandi.<br>
-                    Lupa kata sandi? Gunakan tab <strong>Lupa Kata Sandi</strong> untuk reset melalui email terdaftar.
-                </div>
-                <div class="login-footer">© 2026 PONPES AR-RAHMAN DDI GALLA RAYA</div>
-                """,
-                unsafe_allow_html=True,
-            )
+            c_lupa, c_daftar = st.columns(2)
+            with c_lupa:
+                st.markdown('<div class="link-kembali-wrap">', unsafe_allow_html=True)
+                if st.button("Lupa Password?"):
+                    st.session_state["reset_sent_msg"] = ""
+                    st.session_state["reset_sim_link"] = ""
+                    st.session_state["auth_view"] = "forgot"
+                    st.rerun()
+                st.markdown("</div>", unsafe_allow_html=True)
+            with c_daftar:
+                st.markdown('<div class="link-kembali-wrap" style="text-align:right;">', unsafe_allow_html=True)
+                if st.button("Daftar Akun Baru"):
+                    st.session_state["auth_view"] = "register"
+                    st.rerun()
+                st.markdown("</div>", unsafe_allow_html=True)
 
-        with tab_daftar:
-            with st.form("form_daftar_akun"):
-                reg_username = st.text_input(
-                    "Buat Username",
-                    placeholder="Contoh: ahmad_guru (huruf kecil/angka, min. 3 karakter)",
-                )
-                reg_email = st.text_input(
-                    "Alamat Email Aktif (untuk pemulihan password)",
-                    placeholder="Contoh: ahmad.guru@gmail.com",
-                )
-                reg_password = st.text_input(
-                    "Buat Kata Sandi",
-                    type="password",
-                    placeholder="Minimal 6 karakter",
-                )
-                reg_konfirmasi = st.text_input(
-                    "Ulangi Kata Sandi",
-                    type="password",
-                    placeholder="Ketik ulang kata sandi yang sama",
-                )
-                klik_daftar = st.form_submit_button("✅ Daftar & Buat Akun", use_container_width=True)
-
-                if klik_daftar:
-                    if not reg_username.strip() or not reg_email.strip() or not reg_password:
-                        st.warning("Semua kolom pendaftaran wajib diisi.")
-                    elif reg_password != reg_konfirmasi:
-                        st.error("Konfirmasi kata sandi tidak cocok dengan kata sandi yang dibuat.")
-                    else:
-                        sukses, pesan = daftar_akun_baru(reg_username, reg_email, reg_password)
-                        if sukses:
-                            st.success(pesan)
-                        else:
-                            st.error(pesan)
-
-            st.markdown(
-                '<div class="login-footer">Pastikan email yang didaftarkan aktif untuk keperluan reset kata sandi.</div>',
-                unsafe_allow_html=True,
-            )
-
-        with tab_reset:
-            with st.form("form_kirim_otp_reset"):
-                email_reset_in = st.text_input(
-                    "Email yang Sudah Didaftarkan",
-                    value=st.session_state.get("reset_email_target", ""),
-                    placeholder="Masukkan email terdaftar Anda",
-                )
-                klik_kirim_otp = st.form_submit_button("📧 Kirim Kode Verifikasi ke Email", use_container_width=True)
-
-                if klik_kirim_otp:
-                    uname_found, _ = cari_akun_by_email(email_reset_in)
-                    if not uname_found:
-                        st.error("Email tersebut tidak terdaftar di sistem.")
-                    else:
-                        otp_baru = f"{random.randint(100000, 999999)}"
-                        st.session_state["reset_email_target"] = email_reset_in.strip().lower()
-                        st.session_state["reset_otp_kode"] = otp_baru
-                        st.session_state["reset_otp_waktu"] = time.time()
-
-                        terkirim, info_kirim = kirim_kode_reset_email(
-                            email_tujuan=email_reset_in.strip().lower(),
-                            username=uname_found,
-                            kode_otp=otp_baru,
-                        )
-                        if terkirim and info_kirim.startswith("SIMULASI:"):
-                            kode_sim = info_kirim.split(":", 1)[1]
-                            st.info(
-                                f"Akun **{uname_found}** ditemukan. Server SMTP belum dikonfigurasi, "
-                                f"gunakan kode verifikasi berikut: **{kode_sim}**"
-                            )
-                        elif terkirim:
-                            st.success(info_kirim)
-                        else:
-                            st.error(info_kirim)
-
-            if st.session_state.get("reset_email_target") and st.session_state.get("reset_otp_kode"):
-                st.markdown("---")
-                with st.form("form_konfirmasi_reset_password"):
-                    st.caption(f"Reset kata sandi untuk email: **{st.session_state['reset_email_target']}**")
-                    otp_input = st.text_input("Kode Verifikasi (6 Digit)", placeholder="Masukkan 6 digit kode dari email")
-                    pass_baru_1 = st.text_input("Kata Sandi Baru", type="password", placeholder="Minimal 6 karakter")
-                    pass_baru_2 = st.text_input("Konfirmasi Kata Sandi Baru", type="password", placeholder="Ulangi kata sandi baru")
-                    klik_simpan_pass_baru = st.form_submit_button("🔒 Simpan Kata Sandi Baru", use_container_width=True)
-
-                    if klik_simpan_pass_baru:
-                        selisih_detik = time.time() - float(st.session_state.get("reset_otp_waktu", 0))
-                        if selisih_detik > 600:
-                            st.error("Kode verifikasi sudah kedaluwarsa (lebih dari 10 menit). Silakan minta kode baru.")
-                        elif otp_input.strip() != st.session_state.get("reset_otp_kode"):
-                            st.error("Kode verifikasi salah. Periksa kembali email Anda.")
-                        elif pass_baru_1 != pass_baru_2:
-                            st.error("Konfirmasi kata sandi baru tidak cocok.")
-                        else:
-                            ok_reset, msg_reset = reset_password_pengguna(
-                                st.session_state["reset_email_target"],
-                                pass_baru_1,
-                            )
-                            if ok_reset:
-                                st.session_state["reset_email_target"] = ""
-                                st.session_state["reset_otp_kode"] = ""
-                                st.session_state["reset_otp_waktu"] = 0.0
-                                st.success(msg_reset)
-                            else:
-                                st.error(msg_reset)
+            st.markdown("</div>", unsafe_allow_html=True)
 
 
 if not st.session_state["sudah_login"]:
     tampilkan_halaman_login()
     st.stop()
 
-# ==============================================================================
-# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN)
-# ==============================================================================
-st.markdown("""
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+st.markdown(
+    """
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
-    html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-        font-family: 'Plus Jakarta Sans', sans-serif;
-    }
+        html, body, [data-testid="stAppViewContainer"], .stMarkdown {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+        }
 
-    [data-testid="stAppViewContainer"] {
-        background-color: #F4F7F6 !important;
-    }
+        [data-testid="stAppViewContainer"] {
+            background-color: #F4F7F6 !important;
+        }
 
-    [data-testid="stAppViewContainer"] label,
-    [data-testid="stAppViewContainer"] .stMarkdown p,
-    [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
-    [data-testid="stAppViewContainer"] .stProgress p {
-        color: #0F172A !important;
-        opacity: 1 !important;
-    }
+        [data-testid="stAppViewContainer"] label,
+        [data-testid="stAppViewContainer"] .stMarkdown p,
+        [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stAppViewContainer"] .stProgress p {
+            color: #0F172A !important;
+            opacity: 1 !important;
+        }
 
-    [data-testid="stHeader"],
-    #MainMenu {
-        display: none !important;
-    }
+        [data-testid="stHeader"],
+        #MainMenu {
+            display: none !important;
+        }
 
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #0E8A68 0%, #065F46 100%) !important;
-        border-right: 1px solid #064E3B;
-    }
-    section[data-testid="stSidebar"] label,
-    section[data-testid="stSidebar"] p,
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3,
-    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
-        color: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
-    section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
-    section[data-testid="stSidebar"] input,
-    section[data-testid="stSidebar"] textarea {
-        background-color: #044E3A !important;
-        color: #FFFFFF !important;
-        border: 1.5px solid #6EE7B7 !important;
-        border-radius: 8px !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] span,
-    section[data-testid="stSidebar"] div[data-baseweb="select"] div {
-        color: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
-        fill: #FFFFFF !important;
-    }
-    section[data-testid="stSidebar"] button {
-        background-color: #044E3A !important;
-        color: #FFFFFF !important;
-        border: 1.5px solid #6EE7B7 !important;
-    }
-    section[data-testid="stSidebar"] button:hover {
-        background-color: #DC2626 !important;
-        border-color: #FCA5A5 !important;
-    }
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #0E8A68 0%, #065F46 100%) !important;
+            border-right: 1px solid #064E3B;
+        }
+        section[data-testid="stSidebar"] label,
+        section[data-testid="stSidebar"] p,
+        section[data-testid="stSidebar"] h1,
+        section[data-testid="stSidebar"] h2,
+        section[data-testid="stSidebar"] h3,
+        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
+            color: #FFFFFF !important;
+        }
+        section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
+        section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
+        section[data-testid="stSidebar"] input,
+        section[data-testid="stSidebar"] textarea {
+            background-color: #044E3A !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #6EE7B7 !important;
+            border-radius: 8px !important;
+        }
+        section[data-testid="stSidebar"] div[data-baseweb="select"] span,
+        section[data-testid="stSidebar"] div[data-baseweb="select"] div {
+            color: #FFFFFF !important;
+        }
+        section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
+            fill: #FFFFFF !important;
+        }
+        section[data-testid="stSidebar"] button {
+            background-color: #044E3A !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #6EE7B7 !important;
+        }
+        section[data-testid="stSidebar"] button:hover {
+            background-color: #DC2626 !important;
+            border-color: #FCA5A5 !important;
+        }
 
-    ul[data-baseweb="menu"] {
-        background-color: #044E3A !important;
-        border: 1px solid #6EE7B7 !important;
-    }
-    ul[data-baseweb="menu"] li {
-        color: #FFFFFF !important;
-    }
-    ul[data-baseweb="menu"] li:hover {
-        background-color: #0D8A68 !important;
-        color: #FFFFFF !important;
-    }
+        ul[data-baseweb="menu"] {
+            background-color: #044E3A !important;
+            border: 1px solid #6EE7B7 !important;
+        }
+        ul[data-baseweb="menu"] li {
+            color: #FFFFFF !important;
+        }
+        ul[data-baseweb="menu"] li:hover {
+            background-color: #0D8A68 !important;
+            color: #FFFFFF !important;
+        }
 
-    .sidebar-periode {
-        background: rgba(255, 255, 255, 0.14);
-        border: 1px solid rgba(255, 255, 255, 0.28);
-        border-radius: 10px;
-        padding: 10px 12px;
-        margin-bottom: 14px;
-        font-size: 12px;
-        line-height: 1.5;
-        color: #FFFFFF;
-    }
+        .sidebar-periode {
+            background: rgba(255, 255, 255, 0.14);
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 14px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #FFFFFF;
+        }
 
-    .topbar-box {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 12px 18px;
-        margin-bottom: 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-    }
-    .topbar-brand {
-        font-weight: 800;
-        font-size: 16px;
-        color: #067655;
-    }
-    .topbar-badge {
-        background: #ECFDF5;
-        color: #065F46;
-        border: 1px solid #A7F3D0;
-        padding: 4px 12px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 700;
-    }
+        .topbar-box {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            padding: 12px 18px;
+            margin-bottom: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        }
+        .topbar-brand {
+            font-weight: 800;
+            font-size: 16px;
+            color: #067655;
+        }
+        .topbar-badge {
+            background: #ECFDF5;
+            color: #065F46;
+            border: 1px solid #A7F3D0;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+        }
 
-    .banner-profil {
-        background: linear-gradient(120deg, #0D8A68 0%, #05684D 100%);
-        color: #FFFFFF;
-        border-radius: 14px;
-        padding: 20px 24px;
-        margin-bottom: 18px;
-        box-shadow: 0 6px 16px rgba(6, 118, 85, 0.18);
-    }
-    .banner-top {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-    }
-    .banner-title {
-        font-size: 21px;
-        font-weight: 800;
-        margin: 0;
-        letter-spacing: 0.3px;
-        color: #FFFFFF;
-    }
-    .banner-sub {
-        font-size: 12.5px;
-        color: #D1FAE5;
-        margin: 3px 0 0 0;
-    }
-    .banner-pill {
-        background: #F59E0B;
-        color: #FFFFFF;
-        font-weight: 700;
-        font-size: 12px;
-        padding: 5px 14px;
-        border-radius: 999px;
-    }
-    .banner-meta {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(120px, 1fr));
-        gap: 12px;
-        margin-top: 16px;
-        padding-top: 14px;
-        border-top: 1px solid rgba(255, 255, 255, 0.22);
-        font-size: 12px;
-    }
-    .banner-meta-label {
-        color: #A7F3D0;
-        font-size: 11px;
-        display: block;
-    }
-    .banner-meta-val {
-        color: #FFFFFF;
-        font-weight: 700;
-        font-size: 13px;
-    }
+        .banner-profil {
+            background: linear-gradient(120deg, #0D8A68 0%, #05684D 100%);
+            color: #FFFFFF;
+            border-radius: 14px;
+            padding: 20px 24px;
+            margin-bottom: 18px;
+            box-shadow: 0 6px 16px rgba(6, 118, 85, 0.18);
+        }
+        .banner-top {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .banner-title {
+            font-size: 21px;
+            font-weight: 800;
+            margin: 0;
+            letter-spacing: 0.3px;
+            color: #FFFFFF;
+        }
+        .banner-sub {
+            font-size: 12.5px;
+            color: #D1FAE5;
+            margin: 3px 0 0 0;
+        }
+        .banner-pill {
+            background: #F59E0B;
+            color: #FFFFFF;
+            font-weight: 700;
+            font-size: 12px;
+            padding: 5px 14px;
+            border-radius: 999px;
+        }
+        .banner-meta {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(120px, 1fr));
+            gap: 12px;
+            margin-top: 16px;
+            padding-top: 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.22);
+            font-size: 12px;
+        }
+        .banner-meta-label {
+            color: #A7F3D0;
+            font-size: 11px;
+            display: block;
+        }
+        .banner-meta-val {
+            color: #FFFFFF;
+            font-weight: 700;
+            font-size: 13px;
+        }
 
-    .kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(150px, 1fr));
-        gap: 14px;
-        margin-bottom: 18px;
-    }
-    .kpi-card {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 16px;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .kpi-title {
-        font-size: 12px;
-        color: #475569;
-        font-weight: 600;
-        margin-bottom: 4px;
-    }
-    .kpi-num {
-        font-size: 24px;
-        font-weight: 800;
-        color: #0F172A;
-        line-height: 1.1;
-    }
-    .kpi-hint {
-        font-size: 11px;
-        color: #64748B;
-        margin-top: 4px;
-    }
-    .kpi-icon {
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
-        background: #ECFDF5;
-        color: #067655;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 18px;
-        font-weight: 700;
-    }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(150px, 1fr));
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+        .kpi-card {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            padding: 16px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .kpi-title {
+            font-size: 12px;
+            color: #475569;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+        .kpi-num {
+            font-size: 24px;
+            font-weight: 800;
+            color: #0F172A;
+            line-height: 1.1;
+        }
+        .kpi-hint {
+            font-size: 11px;
+            color: #64748B;
+            margin-top: 4px;
+        }
+        .kpi-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            background: #ECFDF5;
+            color: #067655;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            font-weight: 700;
+        }
 
-    .section-card {
-        background: #FFFFFF;
-        padding: 20px;
-        border-radius: 12px;
-        border: 1px solid #E2E8F0;
-        margin-bottom: 18px;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-    }
+        .section-card {
+            background: #FFFFFF;
+            padding: 20px;
+            border-radius: 12px;
+            border: 1px solid #E2E8F0;
+            margin-bottom: 18px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+        }
 
-    button[kind="primary"] {
-        background-color: #067655 !important;
-        color: #FFFFFF !important;
-        font-weight: 700 !important;
-        border-radius: 8px !important;
-        border: 1px solid #055E43 !important;
-    }
-    button[kind="primary"]:hover {
-        background-color: #055E43 !important;
-    }
+        button[kind="primary"] {
+            background-color: #067655 !important;
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+            border-radius: 8px !important;
+            border: 1px solid #055E43 !important;
+        }
+        button[kind="primary"]:hover {
+            background-color: #055E43 !important;
+        }
 
-    button[kind="secondary"] {
-        background-color: #FFFFFF !important;
-        color: #0F172A !important;
-        font-weight: 700 !important;
-        border-radius: 6px !important;
-        border: 1px solid #CBD5E1 !important;
-    }
-    button[kind="secondary"]:hover {
-        background-color: #ECFDF5 !important;
-        border-color: #067655 !important;
-        color: #067655 !important;
-    }
+        button[kind="secondary"] {
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            font-weight: 700 !important;
+            border-radius: 6px !important;
+            border: 1px solid #CBD5E1 !important;
+        }
+        button[kind="secondary"]:hover {
+            background-color: #ECFDF5 !important;
+            border-color: #067655 !important;
+            color: #067655 !important;
+        }
 
-    .nomor-ljk {
-        font-weight: 700;
-        font-size: 13px;
-        color: #0F172A;
-        padding-top: 6px;
-        text-align: right;
-    }
+        .nomor-ljk {
+            font-weight: 700;
+            font-size: 13px;
+            color: #0F172A;
+            padding-top: 6px;
+            text-align: right;
+        }
 
-    .daftar-title {
-        color: #065F46;
-        font-size: 18px;
-        font-weight: 800;
-        margin-top: 10px;
-        margin-bottom: 12px;
-        border-bottom: 2px solid #E2E8F0;
-        padding-bottom: 6px;
-    }
-</style>
-""", unsafe_allow_html=True)
+        .daftar-title {
+            color: #065F46;
+            font-size: 18px;
+            font-weight: 800;
+            margin-top: 10px;
+            margin-bottom: 12px;
+            border-bottom: 2px solid #E2E8F0;
+            padding-bottom: 6px;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
 
