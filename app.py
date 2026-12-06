@@ -60,7 +60,7 @@ def format_token_20_tampil(digits_20: str) -> str:
     angka = normalisasi_token_20_digit(digits_20)
     if len(angka) == 20:
         return f"{angka[0:5]}-{angka[5:10]}-{angka[10:15]}-{angka[15:20]}"
-    return (token_raw := (digits_20 or "").strip())
+    return (digits_20 or "").strip()
 
 
 def hash_token_20(token_raw: str) -> str:
@@ -242,7 +242,6 @@ def verifikasi_dan_kunci_token_login(
                 except ValueError:
                     pass
 
-            # Kunci permanen token ke username_terikat saat pertama kali digunakan
             if not rec.get("sudah_diklaim"):
                 rec["sudah_diklaim"] = True
                 rec["diklaim_pada"] = datetime.now().isoformat()
@@ -1307,7 +1306,7 @@ st.markdown(
 if st.session_state.get("role_aktif") == "admin":
     with st.expander("🎟️ Admin: Terbitkan Token 20 Digit Terkunci per Username & Semester", expanded=False):
         records_tok = muat_tokens_db()
-if "draft_token_20" not in st.session_state:
+        if "draft_token_20" not in st.session_state:
             st.session_state["draft_token_20"] = buat_token_20_digit_acak()
 
         def _acak_token_callback():
@@ -1377,7 +1376,6 @@ if "draft_token_20" not in st.session_state:
                 })
             st.dataframe(pd.DataFrame(tabel_tok), use_container_width=True, hide_index=True)
 
-            # Aksi admin saja: nonaktifkan/aktifkan atau perpanjang masa semester token tertentu
             pilihan_tok_id = st.selectbox(
                 "Pilih Token untuk Diperpanjang / Diubah Status (Khusus Admin):",
                 options=[r["id"] for r in records_tok],
