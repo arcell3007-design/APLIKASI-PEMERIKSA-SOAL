@@ -1,6 +1,5 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime
 import difflib
-from email.message import EmailMessage
 import hashlib
 import io
 import json
@@ -8,9 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
-import smtplib
 import time
-from urllib.parse import urlparse
 
 import docx
 from google import genai
@@ -25,402 +22,13 @@ import streamlit as st
 
 DATA_DIR = Path(".")
 KEY_FILE = DATA_DIR / ".gemini_api_key.txt"
-USERS_FILE = DATA_DIR / ".users_db.json"
-TOKENS_FILE = DATA_DIR / ".auth_tokens.json"
+TOKENS_DB_FILE = DATA_DIR / ".semester_tokens_20d.json"
 
 
 # ==============================================================================
-# AUTENTIKASI, HASH PASSWORD, SMTP & TOKEN KONFIRMASI / RESET
+# HELPER PERIODE SEMESTER & TOKEN 20 DIGIT TERKUNCI PER USERNAME
 # ==============================================================================
-def hash_password(password: str, salt: str | None = None) -> str:
-    if not salt:
-        salt = secrets.token_hex(8)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
-    return f"{salt}${digest}"
-
-
-def verify_password(password: str, stored_hash: str) -> bool:
-    if not stored_hash or "$" not in stored_hash:
-        return False
-    salt, old_digest = stored_hash.split("$", 1)
-    new_digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
-    return secrets.compare_digest(old_digest, new_digest)
-
-
-def muat_users_db() -> dict[str, dict]:
-    db: dict[str, dict] = {}
-    if USERS_FILE.exists():
-        try:
-            loaded = json.loads(USERS_FILE.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                db.update(loaded)
-        except Exception:
-            pass
-    for _, u_val in db.items():
-        u_val.setdefault("email", "")
-        u_val.setdefault("aktif", True)
-        if not u_val.get("password_hash") and u_val.get("password"):
-            u_val["password_hash"] = hash_password(str(u_val["password"]))
-            u_val.pop("password", None)
-    return db
-
-
-def simpan_users_db(db: dict[str, dict]) -> None:
-    USERS_FILE.write_text(json.dumps(db, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
-def muat_tokens_db() -> dict[str, dict]:
-    if TOKENS_FILE.exists():
-        try:
-            data = json.loads(TOKENS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                data.setdefault("confirm", {})
-                data.setdefault("reset", {})
-                return data
-        except Exception:
-            pass
-    return {"confirm": {}, "reset": {}}
-
-
-def simpan_tokens_db(tokens: dict[str, dict]) -> None:
-    TOKENS_FILE.write_text(json.dumps(tokens, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
-def get_smtp_config() -> dict[str, str]:
-    cfg: dict[str, str] = {}
-    try:
-        if "smtp" in st.secrets:
-            for k, v in st.secrets["smtp"].items():
-                cfg[str(k).lower()] = str(v)
-    except Exception:
-        pass
-    env_map = {
-        "host": "SMTP_HOST",
-        "port": "SMTP_PORT",
-        "username": "SMTP_USERNAME",
-        "password": "SMTP_PASSWORD",
-        "sender": "SMTP_SENDER",
-    }
-    for k, env_k in env_map.items():
-        if not cfg.get(k) and os.getenv(env_k):
-            cfg[k] = os.getenv(env_k, "")
-    cfg.setdefault("port", "587")
-    cfg.setdefault("sender", cfg.get("username", ""))
-    return cfg
-
-
-def get_app_base_url() -> str:
-    try:
-        if "app_url" in st.secrets and str(st.secrets["app_url"]).strip():
-            return str(st.secrets["app_url"]).strip().rstrip("/")
-    except Exception:
-        pass
-    try:
-        headers = getattr(st.context, "headers", None) or {}
-        host = headers.get("Host") or headers.get("host") or ""
-        proto = headers.get("X-Forwarded-Proto") or headers.get("x-forwarded-proto") or "https"
-        if host:
-            parsed_host = urlparse(f"{proto}://{host}").netloc
-            if parsed_host:
-                return f"{proto}://{parsed_host}"
-    except Exception:
-        pass
-    return "https://aplikasi-pemeriksa-soal.streamlit.app"
-
-
-def kirim_email_smtp(penerima: str, subjek: str, teks_body: str, html_body: str | None = None) -> tuple[bool, str]:
-    cfg = get_smtp_config()
-    host = cfg.get("host", "").strip()
-    port_str = cfg.get("port", "587").strip()
-    user = cfg.get("username", "").strip()
-    pw = cfg.get("password", "").strip()
-    sender = (cfg.get("sender") or user).strip()
-
-    if not host or not user or not pw or not sender:
-        return False, "SMTP belum dikonfigurasi."
-
-    try:
-        port = int(port_str)
-    except ValueError:
-        port = 587
-
-    msg = EmailMessage()
-    msg["Subject"] = subjek
-    msg["From"] = sender
-    msg["To"] = penerima
-    msg.set_content(teks_body)
-    if html_body:
-        msg.add_alternative(html_body, subtype="html")
-
-    try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=15) as server:
-                server.login(user, pw)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=15) as server:
-                server.ehlo()
-                server.starttls()
-                server.ehlo()
-                server.login(user, pw)
-                server.send_message(msg)
-        return True, "Email berhasil dikirim."
-    except Exception as e:
-        return False, f"Gagal mengirim email: {e}"
-
-
-def verifikasi_login_pengguna(id_input: str, password_input: str) -> tuple[bool, str, str]:
-    id_clean = (id_input or "").strip()
-    if not id_clean or not (password_input or ""):
-        return False, "", "Masukkan username/email dan password."
-
-    db = muat_users_db()
-    target_uname = None
-    target_info = None
-
-    if id_clean in db:
-        target_uname = id_clean
-        target_info = db[id_clean]
-    else:
-        for uname, info in db.items():
-            if uname.lower() == id_clean.lower() or str(info.get("email", "")).strip().lower() == id_clean.lower():
-                target_uname = uname
-                target_info = info
-                break
-
-    if not target_uname or not target_info:
-        return False, "", "Akun tidak ditemukan."
-
-    if not target_info.get("aktif", True):
-        return False, "", "Akun belum dikonfirmasi melalui email. Silakan konfirmasi terlebih dahulu."
-
-    if not verify_password(password_input, str(target_info.get("password_hash", ""))):
-        return False, "", "Password salah."
-
-    return True, target_uname, ""
-
-
-def buat_akun_menunggu_konfirmasi(username_input: str, email_input: str, password_input: str) -> tuple[bool, str, str]:
-    u_clean = (username_input or "").strip()
-    e_clean = (email_input or "").strip().lower()
-
-    if len(u_clean) < 3:
-        return False, "Username minimal 3 karakter.", ""
-    if "@" not in e_clean or "." not in e_clean.split("@")[-1]:
-        return False, "Masukkan alamat email yang valid.", ""
-    if len(password_input or "") < 6:
-        return False, "Password minimal 6 karakter.", ""
-
-    db = muat_users_db()
-    for uname, info in db.items():
-        if uname.lower() == u_clean.lower():
-            return False, "Username sudah digunakan.", ""
-        if str(info.get("email", "")).strip().lower() == e_clean and info.get("aktif", True):
-            return False, "Email sudah terdaftar dan aktif.", ""
-
-    db[u_clean] = {
-        "email": e_clean,
-        "password_hash": hash_password(password_input),
-        "aktif": False,
-        "dibuat_pada": datetime.now().isoformat(),
-    }
-    simpan_users_db(db)
-
-    kode_otp = f"{secrets.randbelow(900000) + 100000}"
-    token_konf = secrets.token_hex(16)
-    expired_at = (datetime.now() + timedelta(hours=24)).isoformat()
-
-    tokens = muat_tokens_db()
-    tokens.setdefault("confirm", {})
-    tokens["confirm"][token_konf] = {
-        "username": u_clean,
-        "email": e_clean,
-        "kode": kode_otp,
-        "expired_at": expired_at,
-    }
-    simpan_tokens_db(tokens)
-
-    link_konf = f"{get_app_base_url()}/?konfirmasi={token_konf}"
-    subjek = "Konfirmasi Akun - Pemeriksa Soal DDI Galla Raya"
-    teks = (
-        f"Halo {u_clean},\n\n"
-        f"Kode konfirmasi akun Anda adalah: {kode_otp}\n"
-        f"Atau klik tautan berikut untuk mengaktifkan akun:\n{link_konf}\n\n"
-        "Berlaku selama 24 jam."
-    )
-    html = (
-        f"<p>Halo <b>{u_clean}</b>,</p>"
-        f"<p>Kode konfirmasi akun Anda: <b style='font-size:18px;color:#067655;'>{kode_otp}</b></p>"
-        f"<p><a href='{link_konf}' style='background:#067655;color:#fff;padding:10px 18px;"
-        f"border-radius:8px;text-decoration:none;font-weight:bold;'>Konfirmasi Akun Sekarang</a></p>"
-    )
-    terkirim, _ = kirim_email_smtp(e_clean, subjek, teks, html)
-    if terkirim:
-        return True, f"Tautan & kode konfirmasi telah dikirim ke {e_clean}.", ""
-    return (
-        True,
-        f"Akun dibuat (mode uji coba karena SMTP belum diatur). Gunakan kode atau tautan di bawah untuk mengaktifkan {e_clean}.",
-        f"{kode_otp}|{link_konf}",
-    )
-
-
-def konfirmasi_akun_dengan_kode(kode_input: str) -> tuple[bool, str, str]:
-    kode_clean = (kode_input or "").strip()
-    if not kode_clean:
-        return False, "Masukkan kode konfirmasi.", ""
-
-    tokens = muat_tokens_db()
-    confirm_map = tokens.get("confirm", {})
-
-    for tok_key, info in list(confirm_map.items()):
-        if str(info.get("kode", "")).strip() == kode_clean:
-            try:
-                if datetime.fromisoformat(info["expired_at"]) < datetime.now():
-                    del confirm_map[tok_key]
-                    simpan_tokens_db(tokens)
-                    return False, "Kode konfirmasi sudah kedaluwarsa.", ""
-            except Exception:
-                pass
-
-            uname = info.get("username", "")
-            email = info.get("email", "")
-            db = muat_users_db()
-            if uname in db:
-                db[uname]["aktif"] = True
-                simpan_users_db(db)
-            del confirm_map[tok_key]
-            simpan_tokens_db(tokens)
-            return True, "Akun berhasil dikonfirmasi! Silakan masuk.", email
-
-    return False, "Kode konfirmasi tidak cocok atau sudah digunakan.", ""
-
-
-def konfirmasi_akun_dengan_token(token_url: str) -> tuple[bool, str, str]:
-    tok_clean = (token_url or "").strip()
-    if not tok_clean:
-        return False, "Token konfirmasi tidak valid.", ""
-
-    tokens = muat_tokens_db()
-    confirm_map = tokens.get("confirm", {})
-    info = confirm_map.get(tok_clean)
-    if not info:
-        return False, "Tautan konfirmasi tidak valid atau sudah pernah digunakan.", ""
-
-    try:
-        if datetime.fromisoformat(info["expired_at"]) < datetime.now():
-            del confirm_map[tok_clean]
-            simpan_tokens_db(tokens)
-            return False, "Tautan konfirmasi sudah kedaluwarsa.", ""
-    except Exception:
-        pass
-
-    uname = info.get("username", "")
-    email = info.get("email", "")
-    db = muat_users_db()
-    if uname in db:
-        db[uname]["aktif"] = True
-        simpan_users_db(db)
-    del confirm_map[tok_clean]
-    simpan_tokens_db(tokens)
-    return True, "Email berhasil dikonfirmasi! Silakan masuk menggunakan akun Anda.", email
-
-
-def buat_dan_kirim_link_reset(email_input: str) -> tuple[bool, str, str]:
-    e_clean = (email_input or "").strip().lower()
-    if not e_clean or "@" not in e_clean:
-        return False, "Masukkan alamat email yang valid.", ""
-
-    db = muat_users_db()
-    target_user = None
-    for uname, info in db.items():
-        if str(info.get("email", "")).lower() == e_clean:
-            target_user = uname
-            break
-
-    if not target_user:
-        return False, "Alamat email tersebut tidak terdaftar dalam sistem.", ""
-
-    tokens = muat_tokens_db()
-    tokens.setdefault("reset", {})
-    tok_reset = secrets.token_hex(16)
-    expired_at = (datetime.now() + timedelta(minutes=45)).isoformat()
-
-    tokens["reset"][tok_reset] = {
-        "username": target_user,
-        "email": e_clean,
-        "expired_at": expired_at,
-    }
-    simpan_tokens_db(tokens)
-
-    link_reset = f"{get_app_base_url()}/?reset_token={tok_reset}"
-    subjek = "Reset Password - Pemeriksa Soal DDI Galla Raya"
-    teks = (
-        f"Halo {target_user},\n\n"
-        "Kami menerima permintaan reset password akun Anda.\n"
-        f"Silakan buka tautan berikut untuk membuat password baru:\n{link_reset}\n\n"
-        "Tautan berlaku selama 45 menit."
-    )
-    html = (
-        f"<p>Halo <b>{target_user}</b>,</p>"
-        "<p>Kami menerima permintaan reset password akun Anda. Klik tombol di bawah untuk membuat password baru:</p>"
-        f"<p><a href='{link_reset}' style='background:#067655;color:#fff;padding:10px 18px;"
-        f"border-radius:8px;text-decoration:none;font-weight:bold;'>Buat Password Baru</a></p>"
-        f"<p><small>Jika tombol tidak berfungsi, salin tautan ini: {link_reset}</small></p>"
-    )
-    terkirim, _ = kirim_email_smtp(e_clean, subjek, teks, html)
-    pesan_sukses = "Kami sudah mengirimkan surel yang berisi tautan untuk mereset kata sandi Anda!"
-    if terkirim:
-        return True, pesan_sukses, ""
-    return True, pesan_sukses, link_reset
-
-
-def validasi_token_reset(tok_reset: str) -> tuple[bool, str]:
-    tok_clean = (tok_reset or "").strip()
-    if not tok_clean:
-        return False, ""
-    tokens = muat_tokens_db()
-    info = tokens.get("reset", {}).get(tok_clean)
-    if not info:
-        return False, ""
-    try:
-        if datetime.fromisoformat(info["expired_at"]) < datetime.now():
-            del tokens["reset"][tok_clean]
-            simpan_tokens_db(tokens)
-            return False, ""
-    except Exception:
-        pass
-    return True, str(info.get("email", ""))
-
-
-def simpan_password_baru_by_token(tok_reset: str, password_baru: str) -> tuple[bool, str, str]:
-    if len(password_baru or "") < 6:
-        return False, "Password baru minimal 6 karakter.", ""
-
-    tokens = muat_tokens_db()
-    reset_map = tokens.get("reset", {})
-    info = reset_map.get(tok_reset)
-    if not info:
-        return False, "Tautan reset tidak valid atau sudah kedaluwarsa. Silakan minta ulang.", ""
-
-    uname = info.get("username", "")
-    email = info.get("email", "")
-    db = muat_users_db()
-    if uname not in db:
-        return False, "Data pengguna tidak ditemukan.", ""
-
-    db[uname]["password_hash"] = hash_password(password_baru)
-    db[uname]["aktif"] = True
-    simpan_users_db(db)
-
-    del reset_map[tok_reset]
-    simpan_tokens_db(tokens)
-    return True, "Password berhasil diubah! Silakan login dengan password baru Anda.", email
-
-
-# ==============================================================================
-# HELPER PERIODE, API KEY, EKSTRAKSI DOKUMEN, ABSEN & EXCEL
-# ==============================================================================
-def deteksi_periode_otomatis(tanggal: datetime | None = None) -> tuple[str, str]:
+def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
     tahun = sekarang.year
     bulan = sekarang.month
@@ -429,6 +37,231 @@ def deteksi_periode_otomatis(tanggal: datetime | None = None) -> tuple[str, str]
     return f"{tahun - 1}/{tahun}", "2 (Genap)"
 
 
+def akhir_semester_otomatis(tanggal: datetime | date | None = None) -> str:
+    """
+    Semester 1 (Ganjil): Juli - Desember -> berakhir 31 Desember tahun berjalan.
+    Semester 2 (Genap): Januari - Juni -> berakhir 30 Juni tahun berjalan.
+    """
+    sekarang = tanggal or datetime.now()
+    if sekarang.month >= 7:
+        return f"{sekarang.year}-12-31"
+    return f"{sekarang.year}-06-30"
+
+
+def normalisasi_username(u: str) -> str:
+    return re.sub(r"\s+", "", (u or "").strip().lower())
+
+
+def normalisasi_token_20_digit(token_raw: str) -> str:
+    return re.sub(r"\D", "", token_raw or "")
+
+
+def format_token_20_tampil(digits_20: str) -> str:
+    angka = normalisasi_token_20_digit(digits_20)
+    if len(angka) == 20:
+        return f"{angka[0:5]}-{angka[5:10]}-{angka[10:15]}-{angka[15:20]}"
+    return (token_raw := (digits_20 or "").strip())
+
+
+def hash_token_20(token_raw: str) -> str:
+    angka = normalisasi_token_20_digit(token_raw)
+    return hashlib.sha256(angka.encode("utf-8")).hexdigest()
+
+
+def buat_token_20_digit_acak() -> str:
+    digits = "".join(str(secrets.randbelow(10)) for _ in range(20))
+    return f"{digits[0:5]}-{digits[5:10]}-{digits[10:15]}-{digits[15:20]}"
+
+
+def _seed_token_awal() -> list[dict]:
+    """
+    Token awal contoh saat database baru dibuat (bisa dikelola penuh oleh admin).
+    """
+    periode_str = f"{deteksi_periode_otomatis()[0]} · {deteksi_periode_otomatis()[1]}"
+    exp_str = akhir_semester_otomatis()
+    tok_admin = "10293-84756-19283-74650"
+    tok_guru = "56473-82910-65748-39201"
+    return [
+        {
+            "id": "TOK-ADMIN-INIT",
+            "token_hash": hash_token_20(tok_admin),
+            "token_preview": tok_admin,
+            "username_terikat": "admin",
+            "username_tampil": "admin",
+            "role": "admin",
+            "periode": periode_str,
+            "berlaku_sampai": exp_str,
+            "aktif": True,
+            "sudah_diklaim": False,
+            "diklaim_pada": None,
+            "dibuat_pada": datetime.now().isoformat(),
+        },
+        {
+            "id": "TOK-GURU-INIT",
+            "token_hash": hash_token_20(tok_guru),
+            "token_preview": tok_guru,
+            "username_terikat": "guru",
+            "username_tampil": "guru",
+            "role": "guru",
+            "periode": periode_str,
+            "berlaku_sampai": exp_str,
+            "aktif": True,
+            "sudah_diklaim": False,
+            "diklaim_pada": None,
+            "dibuat_pada": datetime.now().isoformat(),
+        },
+    ]
+
+
+def muat_tokens_db() -> list[dict]:
+    if TOKENS_DB_FILE.exists():
+        try:
+            loaded = json.loads(TOKENS_DB_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, list) and loaded:
+                return loaded
+        except Exception:
+            pass
+    records = _seed_token_awal()
+    simpan_tokens_db(records)
+    return records
+
+
+def simpan_tokens_db(records: list[dict]) -> None:
+    TOKENS_DB_FILE.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def cek_status_token_record(rec: dict) -> tuple[bool, str]:
+    if not rec.get("aktif", True):
+        return False, "Dinonaktifkan Admin"
+
+    tgl_exp_str = str(rec.get("berlaku_sampai", "")).strip()
+    if tgl_exp_str:
+        try:
+            if date.today() > date.fromisoformat(tgl_exp_str):
+                return False, f"Habis Masa Semester ({tgl_exp_str})"
+        except ValueError:
+            pass
+
+    return True, "Aktif"
+
+
+def terbitkan_token_terkunci(
+    username_terikat: str,
+    berlaku_sampai: str,
+    periode: str,
+    role: str = "guru",
+    token_kustom_20: str = "",
+) -> tuple[bool, str, str]:
+    u_tampil = (username_terikat or "").strip()
+    u_key = normalisasi_username(u_tampil)
+    if len(u_key) < 3:
+        return False, "Username terikat minimal 3 karakter.", ""
+
+    try:
+        date.fromisoformat(berlaku_sampai.strip())
+    except ValueError:
+        return False, "Format tanggal berakhir harus YYYY-MM-DD.", ""
+
+    if token_kustom_20.strip():
+        angka = normalisasi_token_20_digit(token_kustom_20)
+        if len(angka) != 20:
+            return False, "Token kustom harus tepat 20 digit angka.", ""
+        token_tampil = format_token_20_tampil(angka)
+    else:
+        token_tampil = buat_token_20_digit_acak()
+
+    h_baru = hash_token_20(token_tampil)
+    records = muat_tokens_db()
+
+    for r in records:
+        if secrets.compare_digest(r.get("token_hash", ""), h_baru):
+            return False, "Token 20 digit ini sudah pernah dibuat, silakan acak ulang.", ""
+
+    new_rec = {
+        "id": f"TOK-{secrets.token_hex(4).upper()}",
+        "token_hash": h_baru,
+        "token_preview": token_tampil,
+        "username_terikat": u_key,
+        "username_tampil": u_tampil,
+        "role": role,
+        "periode": periode.strip(),
+        "berlaku_sampai": berlaku_sampai.strip(),
+        "aktif": True,
+        "sudah_diklaim": False,
+        "diklaim_pada": None,
+        "dibuat_pada": datetime.now().isoformat(),
+    }
+    records.append(new_rec)
+    simpan_tokens_db(records)
+    return True, f"Token 20 digit berhasil dibuat & dikunci ke username '{u_tampil}'.", token_tampil
+
+
+def verifikasi_dan_kunci_token_login(
+    username_input: str,
+    token_input: str,
+) -> tuple[bool, str, str, str, str]:
+    """
+    Mengembalikan: (sukses, username_tampil, role, berlaku_sampai, pesan_error)
+    """
+    u_in = normalisasi_username(username_input)
+    angka_tok = normalisasi_token_20_digit(token_input)
+
+    if not u_in:
+        return False, "", "", "", "Masukkan username terlebih dahulu."
+    if len(angka_tok) != 20:
+        return False, "", "", "", "Token harus terdiri dari 20 digit angka."
+
+    h_in = hash_token_20(angka_tok)
+    records = muat_tokens_db()
+
+    for rec in records:
+        if secrets.compare_digest(rec.get("token_hash", ""), h_in):
+            if not rec.get("aktif", True):
+                return False, "", "", "", "Token ini telah dinonaktifkan oleh admin."
+
+            if rec.get("username_terikat") != u_in:
+                return (
+                    False,
+                    "",
+                    "",
+                    "",
+                    "Token 20 digit ini terkunci untuk username lain dan tidak dapat digunakan oleh akun ini.",
+                )
+
+            tgl_exp_str = str(rec.get("berlaku_sampai", "")).strip()
+            if tgl_exp_str:
+                try:
+                    if date.today() > date.fromisoformat(tgl_exp_str):
+                        return (
+                            False,
+                            "",
+                            "",
+                            "",
+                            f"Masa berlaku token semester ini telah habis pada {tgl_exp_str}. Hubungi admin untuk token semester baru.",
+                        )
+                except ValueError:
+                    pass
+
+            # Kunci permanen token ke username_terikat saat pertama kali digunakan
+            if not rec.get("sudah_diklaim"):
+                rec["sudah_diklaim"] = True
+                rec["diklaim_pada"] = datetime.now().isoformat()
+                simpan_tokens_db(records)
+
+            return (
+                True,
+                rec.get("username_tampil", u_in),
+                rec.get("role", "guru"),
+                tgl_exp_str,
+                "",
+            )
+
+    return False, "", "", "", "Token 20 digit tidak ditemukan atau tidak cocok."
+
+
+# ==============================================================================
+# HELPER API KEY, EKSTRAKSI DOKUMEN, ABSEN & EXCEL
+# ==============================================================================
 def muat_api_key_tersimpan() -> str:
     if KEY_FILE.exists():
         return KEY_FILE.read_text(encoding="utf-8").strip()
@@ -920,32 +753,14 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ==============================================================================
-# INISIALISASI STATE & PENANGANAN QUERY PARAMS (RESET TOKEN / KONFIRMASI)
-# ==============================================================================
 if "sudah_login" not in st.session_state:
     st.session_state["sudah_login"] = False
 if "user_aktif" not in st.session_state:
     st.session_state["user_aktif"] = ""
-if "auth_view" not in st.session_state:
-    st.session_state["auth_view"] = "login"
-if "auth_banner_msg" not in st.session_state:
-    st.session_state["auth_banner_msg"] = ""
-if "active_reset_token" not in st.session_state:
-    st.session_state["active_reset_token"] = ""
-if "active_reset_email" not in st.session_state:
-    st.session_state["active_reset_email"] = ""
-if "reset_sent_msg" not in st.session_state:
-    st.session_state["reset_sent_msg"] = ""
-if "reset_sim_link" not in st.session_state:
-    st.session_state["reset_sim_link"] = ""
-if "pending_konfirmasi_email" not in st.session_state:
-    st.session_state["pending_konfirmasi_email"] = ""
-if "pending_konfirmasi_sim" not in st.session_state:
-    st.session_state["pending_konfirmasi_sim"] = ""
-if "login_prefill_id" not in st.session_state:
-    st.session_state["login_prefill_id"] = ""
-
+if "role_aktif" not in st.session_state:
+    st.session_state["role_aktif"] = "guru"
+if "token_exp_aktif" not in st.session_state:
+    st.session_state["token_exp_aktif"] = ""
 if "api_key_input" not in st.session_state:
     st.session_state["api_key_input"] = muat_api_key_tersimpan()
 if "hasil_evaluasi_tersimpan" not in st.session_state:
@@ -953,44 +768,11 @@ if "hasil_evaluasi_tersimpan" not in st.session_state:
 if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
 
-qp_reset = st.query_params.get("reset_token")
-if qp_reset:
-    if isinstance(qp_reset, list):
-        qp_reset = qp_reset[0]
-    valid_tok, email_tok = validasi_token_reset(str(qp_reset))
-    try:
-        del st.query_params["reset_token"]
-    except Exception:
-        pass
-    if valid_tok:
-        st.session_state["sudah_login"] = False
-        st.session_state["active_reset_token"] = str(qp_reset)
-        st.session_state["active_reset_email"] = email_tok
-        st.session_state["auth_view"] = "new_password"
-    else:
-        st.session_state["sudah_login"] = False
-        st.session_state["auth_banner_msg"] = "ERROR:Tautan reset password tidak valid atau sudah kedaluwarsa. Silakan ajukan ulang."
-        st.session_state["auth_view"] = "forgot"
-
-qp_konf = st.query_params.get("konfirmasi")
-if qp_konf:
-    if isinstance(qp_konf, list):
-        qp_konf = qp_konf[0]
-    ok_k, msg_k, email_k = konfirmasi_akun_dengan_token(str(qp_konf))
-    try:
-        del st.query_params["konfirmasi"]
-    except Exception:
-        pass
-    st.session_state["sudah_login"] = False
-    st.session_state["auth_view"] = "login"
-    if ok_k:
-        st.session_state["login_prefill_id"] = email_k
-        st.session_state["auth_banner_msg"] = msg_k
-    else:
-        st.session_state["auth_banner_msg"] = f"ERROR:{msg_k}"
-
 
 def tampilkan_halaman_login():
+    ta_now, sem_now = deteksi_periode_otomatis()
+    exp_now = akhir_semester_otomatis()
+
     st.markdown(
         """
         <style>
@@ -1017,22 +799,32 @@ def tampilkan_halaman_login():
             }
 
             .block-container {
-                padding-top: 2.2rem !important;
-                padding-bottom: 2.2rem !important;
-                max-width: 1100px !important;
+                padding-top: 2.4rem !important;
+                padding-bottom: 2.4rem !important;
+                max-width: 1050px !important;
             }
 
-            .judul-lupa {
+            .judul-login {
                 font-size: 24px !important;
                 font-weight: 800 !important;
                 color: #0F172A !important;
                 margin: 0 0 4px 0 !important;
             }
-            .subjudul-lupa {
+            .subjudul-login {
                 font-size: 13.5px !important;
                 font-weight: 500 !important;
                 color: #334155 !important;
-                margin: 0 0 16px 0 !important;
+                margin: 0 0 14px 0 !important;
+            }
+            .info-semester-chip {
+                background: #ECFDF5 !important;
+                border: 1px solid #A7F3D0 !important;
+                color: #065F46 !important;
+                border-radius: 10px !important;
+                padding: 10px 14px !important;
+                font-size: 12.5px !important;
+                font-weight: 600 !important;
+                margin-bottom: 16px !important;
             }
             .label-field {
                 font-size: 13px !important;
@@ -1040,22 +832,11 @@ def tampilkan_halaman_login():
                 color: #0F172A !important;
                 margin-bottom: 5px !important;
             }
-            .notif-terkirim {
-                background-color: #FCE7F3 !important;
-                border: 1px solid #FBCFE8 !important;
-                color: #9D174D !important;
-                border-radius: 8px !important;
-                padding: 12px 14px !important;
-                font-size: 13.5px !important;
-                font-weight: 600 !important;
-                margin-bottom: 14px !important;
-                line-height: 1.5 !important;
-            }
 
             div[data-testid="stVerticalBlockBorderWrapper"] {
                 background-color: #FFFFFF !important;
                 border-radius: 18px !important;
-                padding: 24px 28px !important;
+                padding: 26px 28px !important;
                 box-shadow: 0 20px 45px rgba(0, 0, 0, 0.24) !important;
                 border: 1px solid #E2E8F0 !important;
             }
@@ -1084,243 +865,51 @@ def tampilkan_halaman_login():
                 border-radius: 999px !important;
                 padding: 10px 20px !important;
                 border: none !important;
-                margin-top: 8px !important;
-            }
-
-            div[data-testid="stButton"] > button {
-                background-color: #FFFFFF !important;
-                color: #15803D !important;
-                font-weight: 700 !important;
-                border: 1.5px solid #15803D !important;
-                border-radius: 999px !important;
+                margin-top: 10px !important;
             }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    view = st.session_state.get("auth_view", "login")
     _, col_tengah, _ = st.columns([1.1, 1.45, 1.1])
-
     with col_tengah:
-        if st.session_state.get("auth_banner_msg"):
-            msg_b = st.session_state["auth_banner_msg"]
-            st.session_state["auth_banner_msg"] = ""
-            if msg_b.startswith("ERROR:"):
-                st.error(msg_b.replace("ERROR:", "", 1))
-            else:
-                st.success(msg_b)
-
         with st.container(border=True):
-            if view == "forgot":
-                st.markdown('<div class="judul-lupa">Lupa Password?</div>', unsafe_allow_html=True)
-                st.markdown('<div class="subjudul-lupa">Masukkan Email anda untuk reset password</div>', unsafe_allow_html=True)
+            st.markdown('<div class="judul-login">⚡ Masuk Token 20 Digit Semester</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="subjudul-login">PONPES AR-RAHMAN DDI GALLA RAYA · Terkunci per Username & Masa Semester</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f'<div class="info-semester-chip">Periode Aktif: <b>{ta_now} · {sem_now}</b> · Akhir Semester: <b>{exp_now}</b></div>',
+                unsafe_allow_html=True,
+            )
 
-                if st.session_state.get("reset_sent_msg"):
-                    st.markdown(
-                        f'<div class="notif-terkirim">{st.session_state["reset_sent_msg"]}</div>',
-                        unsafe_allow_html=True,
-                    )
-                    if st.session_state.get("reset_sim_link"):
-                        st.caption(f"Mode uji coba (SMTP belum diatur) · Tautan reset: {st.session_state['reset_sim_link']}")
-                        if st.button("🔗 Buka Halaman Buat Password Baru Sekarang", use_container_width=True):
-                            tok = st.session_state["reset_sim_link"].split("reset_token=")[-1]
-                            st.query_params["reset_token"] = tok
-                            st.rerun()
-
-                with st.form("form_lupa_password_email"):
-                    st.markdown('<div class="label-field">Email</div>', unsafe_allow_html=True)
-                    email_in = st.text_input(
-                        "Email",
-                        placeholder="Masukkan Email terdaftar",
-                        label_visibility="collapsed",
-                    )
-                    klik_kirim = st.form_submit_button("Kirim", use_container_width=True)
-
-                    if klik_kirim:
-                        if not email_in.strip():
-                            st.warning("Silakan masukkan alamat email Anda.")
-                        else:
-                            ok_r, msg_r, sim_link = buat_dan_kirim_link_reset(email_in)
-                            if ok_r:
-                                st.session_state["reset_sent_msg"] = msg_r
-                                st.session_state["reset_sim_link"] = sim_link
-                                st.rerun()
-                            else:
-                                st.session_state["reset_sent_msg"] = ""
-                                st.session_state["reset_sim_link"] = ""
-                                st.error(msg_r)
-
-                if st.button("← Kembali Ke Halaman Login", use_container_width=True):
-                    st.session_state["reset_sent_msg"] = ""
-                    st.session_state["reset_sim_link"] = ""
-                    st.session_state["auth_view"] = "login"
-                    st.rerun()
-
-            elif view == "new_password":
-                st.markdown('<div class="judul-lupa">Buat Password Baru</div>', unsafe_allow_html=True)
-                st.markdown(
-                    '<div class="subjudul-lupa">Kami menerima permintaan reset password. Silakan masukkan password baru anda!</div>',
-                    unsafe_allow_html=True,
+            with st.form("form_login_token_20_digit"):
+                st.markdown('<div class="label-field">Username Terkunci</div>', unsafe_allow_html=True)
+                u_in = st.text_input(
+                    "Username Terkunci",
+                    placeholder="Masukkan username yang didaftarkan admin",
+                    label_visibility="collapsed",
                 )
+                st.markdown('<div class="label-field" style="margin-top:10px;">Token 20 Digit</div>', unsafe_allow_html=True)
+                t_in = st.text_input(
+                    "Token 20 Digit",
+                    placeholder="Contoh: 10293-84756-19283-74650",
+                    label_visibility="collapsed",
+                )
+                klik_masuk = st.form_submit_button("↪ Verifikasi & Masuk", use_container_width=True)
 
-                with st.form("form_buat_password_baru"):
-                    st.markdown('<div class="label-field">Email</div>', unsafe_allow_html=True)
-                    st.text_input(
-                        "Email",
-                        value=st.session_state.get("active_reset_email", ""),
-                        disabled=True,
-                        label_visibility="collapsed",
-                    )
-                    st.markdown('<div class="label-field" style="margin-top:10px;">Password Baru</div>', unsafe_allow_html=True)
-                    pass_baru = st.text_input(
-                        "Password Baru",
-                        type="password",
-                        placeholder="Masukkan Password Baru (min. 6 karakter)",
-                        label_visibility="collapsed",
-                    )
-                    st.markdown('<div class="label-field" style="margin-top:10px;">Konfirmasi Password</div>', unsafe_allow_html=True)
-                    pass_konf = st.text_input(
-                        "Konfirmasi Password",
-                        type="password",
-                        placeholder="Konfirmasi password",
-                        label_visibility="collapsed",
-                    )
-                    klik_ubah = st.form_submit_button("Ubah Password", use_container_width=True)
-
-                    if klik_ubah:
-                        if pass_baru != pass_konf:
-                            st.error("Password baru dan konfirmasi password tidak sama.")
-                        else:
-                            ok_s, msg_s, email_s = simpan_password_baru_by_token(
-                                st.session_state.get("active_reset_token", ""),
-                                pass_baru,
-                            )
-                            if ok_s:
-                                st.session_state["active_reset_token"] = ""
-                                st.session_state["active_reset_email"] = ""
-                                st.session_state["reset_sent_msg"] = ""
-                                st.session_state["reset_sim_link"] = ""
-                                st.session_state["login_prefill_id"] = email_s
-                                st.session_state["auth_banner_msg"] = msg_s
-                                st.session_state["auth_view"] = "login"
-                                st.rerun()
-                            else:
-                                st.error(msg_s)
-
-                if st.button("← Kembali Ke Halaman Login", use_container_width=True):
-                    st.session_state["active_reset_token"] = ""
-                    st.session_state["active_reset_email"] = ""
-                    st.session_state["auth_view"] = "login"
-                    st.rerun()
-
-            elif view == "register":
-                st.markdown('<div class="judul-lupa">Daftar Akun Baru</div>', unsafe_allow_html=True)
-                st.markdown('<div class="subjudul-lupa">Buat username, daftarkan email aktif, dan atur password</div>', unsafe_allow_html=True)
-
-                if st.session_state.get("pending_konfirmasi_email"):
-                    email_p = st.session_state["pending_konfirmasi_email"]
-                    sim_p = st.session_state.get("pending_konfirmasi_sim", "")
-                    st.info(f"Konfirmasi email untuk **{email_p}** agar akun aktif dan bisa digunakan.")
-                    if sim_p and "|" in sim_p:
-                        kode_sim, link_sim = sim_p.split("|", 1)
-                        st.caption(f"Kode konfirmasi uji coba: **{kode_sim}**")
-                        if st.button("🔗 Klik Link Konfirmasi Email & Ke Halaman Login", use_container_width=True):
-                            tok_k = link_sim.split("konfirmasi=")[-1]
-                            st.query_params["konfirmasi"] = tok_k
-                            st.rerun()
-
-                    with st.form("form_konfirmasi_kode_daftar"):
-                        kode_in = st.text_input("Kode Konfirmasi Email", placeholder="Masukkan 6 digit kode konfirmasi")
-                        klik_konf = st.form_submit_button("Konfirmasi & Ke Halaman Login", use_container_width=True)
-                        if klik_konf:
-                            ok_c, msg_c, em_c = konfirmasi_akun_dengan_kode(kode_in)
-                            if ok_c:
-                                st.session_state["pending_konfirmasi_email"] = ""
-                                st.session_state["pending_konfirmasi_sim"] = ""
-                                st.session_state["login_prefill_id"] = em_c or email_p
-                                st.session_state["auth_banner_msg"] = msg_c
-                                st.session_state["auth_view"] = "login"
-                                st.rerun()
-                            else:
-                                st.error(msg_c)
-                else:
-                    with st.form("form_daftar_akun_baru"):
-                        st.markdown('<div class="label-field">Username</div>', unsafe_allow_html=True)
-                        u_reg = st.text_input("Username", placeholder="Masukkan username", label_visibility="collapsed")
-                        st.markdown('<div class="label-field" style="margin-top:8px;">Email</div>', unsafe_allow_html=True)
-                        e_reg = st.text_input("Email", placeholder="Masukkan email aktif", label_visibility="collapsed")
-                        st.markdown('<div class="label-field" style="margin-top:8px;">Password</div>', unsafe_allow_html=True)
-                        p_reg = st.text_input("Password", type="password", placeholder="Minimal 6 karakter", label_visibility="collapsed")
-                        st.markdown('<div class="label-field" style="margin-top:8px;">Konfirmasi Password</div>', unsafe_allow_html=True)
-                        p_reg2 = st.text_input("Konfirmasi Password", type="password", placeholder="Ulangi password", label_visibility="collapsed")
-                        klik_reg = st.form_submit_button("Daftar & Kirim Email Konfirmasi", use_container_width=True)
-
-                        if klik_reg:
-                            if not u_reg.strip() or not e_reg.strip() or not p_reg:
-                                st.warning("Semua kolom pendaftaran wajib diisi.")
-                            elif p_reg != p_reg2:
-                                st.error("Konfirmasi password tidak sama.")
-                            else:
-                                ok_d, msg_d, sim_d = buat_akun_menunggu_konfirmasi(u_reg, e_reg, p_reg)
-                                if ok_d:
-                                    st.session_state["pending_konfirmasi_email"] = e_reg.strip().lower()
-                                    st.session_state["pending_konfirmasi_sim"] = sim_d
-                                    st.session_state["auth_banner_msg"] = msg_d
-                                    st.rerun()
-                                else:
-                                    st.error(msg_d)
-
-                if st.button("← Kembali Ke Halaman Login", use_container_width=True):
-                    st.session_state["pending_konfirmasi_email"] = ""
-                    st.session_state["pending_konfirmasi_sim"] = ""
-                    st.session_state["auth_view"] = "login"
-                    st.rerun()
-
-            else:
-                st.markdown('<div class="judul-lupa">📝 Masuk Ke Sistem Koreksi</div>', unsafe_allow_html=True)
-                st.markdown('<div class="subjudul-lupa">PONPES AR-RAHMAN DDI GALLA RAYA · Kec. Mandalle</div>', unsafe_allow_html=True)
-
-                with st.form("form_login_utama"):
-                    st.markdown('<div class="label-field">Username atau Email</div>', unsafe_allow_html=True)
-                    id_login = st.text_input(
-                        "Username atau Email",
-                        value=st.session_state.get("login_prefill_id", ""),
-                        placeholder="Masukkan username atau email",
-                        label_visibility="collapsed",
-                    )
-                    st.markdown('<div class="label-field" style="margin-top:8px;">Password</div>', unsafe_allow_html=True)
-                    pw_login = st.text_input(
-                        "Password",
-                        type="password",
-                        placeholder="Masukkan password",
-                        label_visibility="collapsed",
-                    )
-                    klik_login = st.form_submit_button("↪ Masuk", use_container_width=True)
-
-                    if klik_login:
-                        ok_l, user_l, err_l = verifikasi_login_pengguna(id_login, pw_login)
-                        if ok_l:
-                            st.session_state["sudah_login"] = True
-                            st.session_state["user_aktif"] = user_l
-                            st.session_state["login_prefill_id"] = ""
-                            st.rerun()
-                        else:
-                            st.error(err_l)
-
-                c_lupa, c_daftar = st.columns(2)
-                with c_lupa:
-                    if st.button("Lupa Password?", use_container_width=True):
-                        st.session_state["reset_sent_msg"] = ""
-                        st.session_state["reset_sim_link"] = ""
-                        st.session_state["auth_view"] = "forgot"
+                if klik_masuk:
+                    ok, u_res, role_res, exp_res, err_msg = verifikasi_dan_kunci_token_login(u_in, t_in)
+                    if ok:
+                        st.session_state["sudah_login"] = True
+                        st.session_state["user_aktif"] = u_res
+                        st.session_state["role_aktif"] = role_res
+                        st.session_state["token_exp_aktif"] = exp_res
                         st.rerun()
-                with c_daftar:
-                    if st.button("Daftar Akun Baru", use_container_width=True):
-                        st.session_state["pending_konfirmasi_email"] = ""
-                        st.session_state["pending_konfirmasi_sim"] = ""
-                        st.session_state["auth_view"] = "register"
-                        st.rerun()
+                    else:
+                        st.error(err_msg)
 
 
 if not st.session_state["sudah_login"]:
@@ -1329,7 +918,7 @@ if not st.session_state["sudah_login"]:
 
 
 # ==============================================================================
-# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN)
+# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN TOKEN 20 DIGIT)
 # ==============================================================================
 st.markdown(
     """
@@ -1639,10 +1228,10 @@ with st.sidebar:
     st.markdown(
         f"""
         <div class="sidebar-periode">
-            <strong>Pengguna:</strong> {st.session_state["user_aktif"]}<br>
+            <strong>Username Terkunci:</strong> {st.session_state["user_aktif"]} ({st.session_state["role_aktif"]})<br>
+            <strong>Berlaku s.d.:</strong> {st.session_state.get("token_exp_aktif") or akhir_semester_otomatis()}<br>
             <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
-            <strong>Semester:</strong> {semester_aktif}<br>
-            <strong>Lembaga:</strong> PONPES AR-RAHMAN DDI GALLA RAYA
+            <strong>Semester:</strong> {semester_aktif}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1652,7 +1241,7 @@ with st.sidebar:
     kelas_pilihan = st.selectbox(
         "Pilih Kelas",
         options=[
-            "X ALJAZARI",
+            "X ALJAZAIR",
             "X AZZAHRAWI",
             "XI ALFARABY",
             "XI ALKHAWARIZMI",
@@ -1701,7 +1290,7 @@ with st.sidebar:
     if st.button("🚪 Keluar (Logout)", use_container_width=True):
         st.session_state["sudah_login"] = False
         st.session_state["user_aktif"] = ""
-        st.session_state["auth_view"] = "login"
+        st.session_state["role_aktif"] = "guru"
         st.rerun()
 
 st.markdown(
@@ -1713,6 +1302,98 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+# Panel Admin: Terbitkan Token 20 Digit Terkunci Username & Kelola Masa Semester
+if st.session_state.get("role_aktif") == "admin":
+    with st.expander("🎟️ Admin: Terbitkan Token 20 Digit Terkunci per Username & Semester", expanded=False):
+        records_tok = muat_tokens_db()
+        if "draft_token_20" not in st.session_state:
+            st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+
+        a_col1, a_col2, a_col3, a_col4 = st.columns([1.4, 1.8, 1.3, 1.0])
+        with a_col1:
+            u_target = st.text_input("Username Terkunci:", placeholder="Contoh: guru_b_arab")
+        with a_col2:
+            tok_20_in = st.text_input("Token 20 Digit Acak:", key="draft_token_20")
+        with a_col3:
+            exp_semester_in = st.text_input("Berlaku Sampai (YYYY-MM-DD):", value=akhir_semester_otomatis())
+        with a_col4:
+            role_target = st.selectbox("Peran:", options=["guru", "admin"], index=0)
+
+        b_col1, b_col2 = st.columns([1.2, 2.2])
+        with b_col1:
+            if st.button("🎲 Acak Token 20 Digit Baru"):
+                st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+                st.rerun()
+        with b_col2:
+            if st.button("🔒 Terbitkan & Kunci ke Username", type="primary"):
+                ok_t, msg_t, _ = terbitkan_token_terkunci(
+                    username_terikat=u_target,
+                    berlaku_sampai=exp_semester_in,
+                    periode=f"{tahun_ajaran_aktif} · {semester_aktif}",
+                    role=role_target,
+                    token_kustom_20=tok_20_in,
+                )
+                if ok_t:
+                    st.success(msg_t)
+                    st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+                    st.rerun()
+                else:
+                    st.error(msg_t)
+
+        if records_tok:
+            st.markdown("**Daftar Token 20 Digit Terkunci:**")
+            tabel_tok = []
+            for r in records_tok:
+                sah, label_st = cek_status_token_record(r)
+                tabel_tok.append({
+                    "Username Terkunci": r.get("username_tampil", r.get("username_terikat", "-")),
+                    "Token 20 Digit": r.get("token_preview", "-"),
+                    "Periode": r.get("periode", "-"),
+                    "Berlaku Sampai": r.get("berlaku_sampai", "-"),
+                    "Sudah Diklaim": "Ya" if r.get("sudah_diklaim") else "Belum",
+                    "Status": label_st if not sah else "Aktif",
+                })
+            st.dataframe(pd.DataFrame(tabel_tok), use_container_width=True, hide_index=True)
+
+            # Aksi admin saja: nonaktifkan/aktifkan atau perpanjang masa semester token tertentu
+            pilihan_tok_id = st.selectbox(
+                "Pilih Token untuk Diperpanjang / Diubah Status (Khusus Admin):",
+                options=[r["id"] for r in records_tok],
+                format_func=lambda tid: next(
+                    (
+                        f"{x['username_tampil']} — {x['token_preview']} (s.d. {x['berlaku_sampai']})"
+                        for x in records_tok
+                        if x["id"] == tid
+                    ),
+                    tid,
+                ),
+            )
+            m_col1, m_col2, m_col3 = st.columns([1.4, 1.2, 1.2])
+            with m_col1:
+                tgl_perpanjang = st.text_input("Tanggal Berlaku Baru:", value=akhir_semester_otomatis(), key="adm_exp_edit")
+            with m_col2:
+                st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+                if st.button("📅 Perpanjang Semester"):
+                    try:
+                        date.fromisoformat(tgl_perpanjang.strip())
+                        for r in records_tok:
+                            if r["id"] == pilihan_tok_id:
+                                r["berlaku_sampai"] = tgl_perpanjang.strip()
+                                r["aktif"] = True
+                        simpan_tokens_db(records_tok)
+                        st.success("Masa berlaku token diperbarui.")
+                        st.rerun()
+                    except ValueError:
+                        st.error("Format tanggal harus YYYY-MM-DD.")
+            with m_col3:
+                st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+                if st.button("⛔ Cabut / Aktifkan"):
+                    for r in records_tok:
+                        if r["id"] == pilihan_tok_id:
+                            r["aktif"] = not bool(r.get("aktif", True))
+                    simpan_tokens_db(records_tok)
+                    st.rerun()
 
 if "jumlah_soal_state" not in st.session_state:
     st.session_state["jumlah_soal_state"] = 5
