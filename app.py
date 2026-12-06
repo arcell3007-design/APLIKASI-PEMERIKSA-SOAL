@@ -600,6 +600,7 @@ def buat_excel_rapi(
     df: pd.DataFrame,
     sheet_title: str = "Rekap Nilai",
     kelas: str = "",
+    tingkatan: str = "",
     tahun_ajaran: str = "",
     semester: str = "",
 ) -> bytes:
@@ -611,19 +612,19 @@ def buat_excel_rapi(
     last_col_letter = get_column_letter(total_kolom)
 
     ws.merge_cells(f"A1:{last_col_letter}1")
-    ws["A1"] = "MADRASAH ALIYAH"
+    ws["A1"] = "REKAPITULASI NILAI UJIAN / EVALUASI"
     ws["A1"].font = Font(name="Calibri", size=11, bold=True, color="067655")
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 18
 
     ws.merge_cells(f"A2:{last_col_letter}2")
-    ws["A2"] = "PONPES AR-RAHMAN DDI GALLA RAYA"
+    ws["A2"] = f"TINGKAT {tingkatan.upper()} — KELAS {kelas.upper()}" if tingkatan else f"KELAS {kelas.upper()}"
     ws["A2"].font = Font(name="Calibri", size=14, bold=True, color="0F172A")
     ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[2].height = 24
 
     ws.merge_cells(f"A3:{last_col_letter}3")
-    ws["A3"] = "Jl. Pendidikan Galla Raya, Desa Coppo Tompong, Kec. Mandalle, Kab. Pangkep"
+    ws["A3"] = f"Tahun Ajaran {tahun_ajaran} · Semester {semester}"
     ws["A3"].font = Font(name="Calibri", size=10, italic=True, color="475569")
     ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[3].height = 18
@@ -634,22 +635,28 @@ def buat_excel_rapi(
 
     ws.row_dimensions[4].height = 8
 
-    ws["A5"] = "KELAS"
+    ws["A5"] = "TINGKATAN"
     ws["A5"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
-    ws["B5"] = f": {kelas}"
+    ws["B5"] = f": {tingkatan}"
     ws["B5"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
     ws.row_dimensions[5].height = 20
 
-    ws["A6"] = "SEMESTER"
+    ws["A6"] = "KELAS"
     ws["A6"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
-    info_sem_ta = f": {semester} ({tahun_ajaran})" if tahun_ajaran else f": {semester}"
-    ws["B6"] = info_sem_ta
+    ws["B6"] = f": {kelas}"
     ws["B6"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
     ws.row_dimensions[6].height = 20
 
-    ws.row_dimensions[7].height = 8
+    ws["A7"] = "SEMESTER"
+    ws["A7"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    info_sem_ta = f": {semester} ({tahun_ajaran})" if tahun_ajaran else f": {semester}"
+    ws["B7"] = info_sem_ta
+    ws["B7"].font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    ws.row_dimensions[7].height = 20
 
-    start_table_row = 8
+    ws.row_dimensions[8].height = 8
+
+    start_table_row = 9
     headers_upper = [str(col).upper() for col in df.columns]
     for col_idx, h_text in enumerate(headers_upper, start=1):
         ws.cell(row=start_table_row, column=col_idx, value=h_text)
@@ -929,6 +936,10 @@ def tampilkan_halaman_login():
                 box-shadow: none !important;
             }
 
+            div[data-testid="stForm"] [data-testid="InputInstructions"] {
+                display: none !important;
+            }
+
             div[data-testid="stForm"] input {
                 background-color: #F8FAFC !important;
                 color: #0F172A !important;
@@ -996,7 +1007,7 @@ def tampilkan_halaman_login():
                             <strong>⚡ Koreksi PG & Essay Terstruktur:</strong> Penilaian otomatis dengan bobot poin per nomor serta penyesuaian manual yang fleksibel.
                         </div>
                         <div class="brand-feat-item">
-                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas kelas, total poin, dan nilai skala 0–100 dalam format siap unduh.
+                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas tingkatan, kelas, total poin, dan nilai skala 0–100 dalam format siap unduh.
                         </div>
                     </div>
                 </div>
@@ -1342,6 +1353,33 @@ st.markdown(
 
 ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
 
+OPSI_KELAS_BAWAAN: dict[str, list[str]] = {
+    "MA/SMA": [
+        "X ALJAZARI",
+        "X AZZAHRAWI",
+        "XI ALFARABY",
+        "XI ALKHAWARIZMI",
+        "XII IBNU SINA",
+        "XII ALBIRUNI",
+    ],
+    "MTS/SMP": [
+        "VII A",
+        "VII B",
+        "VIII A",
+        "VIII B",
+        "IX A",
+        "IX B",
+    ],
+    "MI/SD": [
+        "KELAS 1",
+        "KELAS 2",
+        "KELAS 3",
+        "KELAS 4",
+        "KELAS 5",
+        "KELAS 6",
+    ],
+}
+
 with st.sidebar:
     st.markdown("### PEMERIKSA SOAL")
 
@@ -1378,19 +1416,31 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    st.markdown("**Kelas / Sheet:**")
-    kelas_pilihan = st.selectbox(
-        "Pilih Kelas",
-        options=[
-            "X ALJAZAIR",
-            "X AZZAHRAWI",
-            "XI ALFARABY",
-            "XI ALKHAWARIZMI",
-            "XII IBNU SINA",
-            "XII ALBIRUNI",
-        ],
+    st.markdown("**Tingkatan:**")
+    tingkatan_pilihan = st.selectbox(
+        "Pilih Tingkatan",
+        options=["MA/SMA", "MTS/SMP", "MI/SD"],
+        index=0,
         label_visibility="collapsed",
     )
+
+    daftar_kelas_opsi = OPSI_KELAS_BAWAAN.get(tingkatan_pilihan, []) + ["Input Manual Kelas..."]
+    st.markdown("**Kelas / Sheet:**")
+    kelas_opsi_pilihan = st.selectbox(
+        "Pilih Kelas",
+        options=daftar_kelas_opsi,
+        index=0,
+        label_visibility="collapsed",
+    )
+
+    if kelas_opsi_pilihan == "Input Manual Kelas...":
+        kelas_manual_in = st.text_input(
+            "Ketik Nama Kelas Manual:",
+            placeholder="Contoh: X IPA 1 atau VII Tahfidz",
+        )
+        kelas_pilihan = (kelas_manual_in or "").strip().upper() or "KELAS MANUAL"
+    else:
+        kelas_pilihan = kelas_opsi_pilihan
 
     st.markdown("**Bentuk Soal:**")
     bentuk_soal = st.selectbox(
@@ -1438,7 +1488,7 @@ st.markdown(
     f"""
     <div class="topbar-box">
         <div class="topbar-brand">📝 ASISTEN KOREKSI & REKAP NILAI</div>
-        <div class="topbar-badge">Kelas Aktif: {kelas_pilihan} · {tahun_ajaran_aktif}</div>
+        <div class="topbar-badge">{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif}</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -1606,15 +1656,15 @@ st.markdown(
     <div class="banner-profil">
         <div class="banner-top">
             <div>
-                <h1 class="banner-title">PONPES AR-RAHMAN DDI GALLA RAYA</h1>
-                <p class="banner-sub">Jl. Pendidikan Galla Raya, Desa Coppo Tompong, Kec. Mandalle, Kab. Pangkep</p>
+                <h1 class="banner-title">SISTEM KOREKSI & REKAP NILAI</h1>
+                <p class="banner-sub">Tingkatan {tingkatan_pilihan} · Kelas {kelas_pilihan} · Tahun Ajaran {tahun_ajaran_aktif}</p>
             </div>
             <div class="banner-pill">{sumber_jawaban}</div>
         </div>
         <div class="banner-meta">
             <div>
-                <span class="banner-meta-label">KELAS / ROMBEL</span>
-                <span class="banner-meta-val">{kelas_pilihan}</span>
+                <span class="banner-meta-label">TINGKATAN / KELAS</span>
+                <span class="banner-meta-val">{tingkatan_pilihan} · {kelas_pilihan}</span>
             </div>
             <div>
                 <span class="banner-meta-label">TAHUN & SEMESTER</span>
@@ -2108,7 +2158,7 @@ Tugas Anda adalah mendeteksi dan mengekstrak seluruh data NAMA SISWA dan NISN se
             )
 
         prompt = f"""
-Anda adalah guru pemeriksa lembar jawaban di PONPES AR-RAHMAN DDI GALLA RAYA (Kelas {kelas_pilihan} - {bentuk_soal}, {tahun_ajaran_aktif} {semester_aktif}).
+Anda adalah guru pemeriksa lembar jawaban untuk tingkatan {tingkatan_pilihan}, Kelas {kelas_pilihan} ({bentuk_soal}, {tahun_ajaran_aktif} {semester_aktif}).
 {instruksi_multi}
 {instruksi_filter}
 {instruksi_absen}
@@ -2343,7 +2393,7 @@ else:
 hasil_list = st.session_state.get("hasil_evaluasi_tersimpan", [])
 if hasil_list:
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — Kelas {kelas_pilihan}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — {tingkatan_pilihan} · Kelas {kelas_pilihan}</div>', unsafe_allow_html=True)
 
     c_cari, c_urut = st.columns([2.2, 1.5])
     with c_cari:
@@ -2460,13 +2510,15 @@ if hasil_list:
             df_rekap,
             sheet_title=f"Rekap {kelas_pilihan}",
             kelas=kelas_pilihan,
+            tingkatan=tingkatan_pilihan,
             tahun_ajaran=tahun_ajaran_aktif,
             semester=semester_aktif,
         )
+        nama_file_excel = f"Rekap_Nilai_{tingkatan_pilihan.replace('/', '-')}_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx"
         st.download_button(
             label="📥 Unduh Rekapitulasi Excel (.XLSX)",
             data=excel_bytes,
-            file_name=f"Rekap_Nilai_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx",
+            file_name=nama_file_excel,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
         )
