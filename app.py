@@ -794,8 +794,7 @@ if "absen_ai_resmi" not in st.session_state:
 
 
 def tampilkan_halaman_login():
-    ta_now, sem_now = deteksi_periode_otomatis()
-    exp_now = akhir_semester_otomatis()
+    ta_now, _ = deteksi_periode_otomatis()
 
     st.markdown(
         """
@@ -1002,7 +1001,7 @@ def tampilkan_halaman_login():
                     </div>
                 </div>
                 <div class="brand-footer-meta">
-                    Periode Berjalan: <strong>{ta_now} · {sem_now}</strong> · Batas Semester: <strong>{exp_now}</strong>
+                    Tahun Ajaran: <strong>{ta_now}</strong> · © <strong>AR-Cell</strong>
                 </div>
             </div>
             """,
