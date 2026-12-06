@@ -627,6 +627,7 @@ def buat_excel_rapi(
     tingkatan: str = "",
     tahun_ajaran: str = "",
     semester: str = "",
+    gunakan_kkm: bool = True,
     kkm: int = 75,
     kop_info: dict[str, str] | None = None,
     df_butir: pd.DataFrame | None = None,
@@ -659,7 +660,8 @@ def buat_excel_rapi(
     ws.row_dimensions[2].height = 24
 
     ws.merge_cells(f"A3:{last_col_letter}3")
-    ws["A3"] = f"Tahun Ajaran {tahun_ajaran} · Semester {semester} · KKM: {kkm}"
+    info_kkm_str = f" · KKM: {kkm}" if gunakan_kkm else " · Tanpa KKM"
+    ws["A3"] = f"Tahun Ajaran {tahun_ajaran} · Semester {semester}{info_kkm_str}"
     ws["A3"].font = Font(name="Calibri", size=10, italic=True, color="475569")
     ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[3].height = 18
@@ -728,6 +730,7 @@ def buat_excel_rapi(
             elif (
                 "TOTAL POIN" in col_name
                 or "STATUS" in col_name
+                or "KETUNTASAN" in col_name
                 or col_name in ("NO", "NO.")
                 or "NIS/NISN" in col_name
             ):
@@ -746,19 +749,20 @@ def buat_excel_rapi(
 
         ws.row_dimensions[idx_data].height = max(22, max_lines_in_row * 18)
 
-    # Statistik Kelas di bagian bawah tabel
     stat_start_row = start_table_row + len(df) + 2
     if nilai_vals:
         rata_kls = sum(nilai_vals) / len(nilai_vals)
         nilai_max = max(nilai_vals)
         nilai_min = min(nilai_vals)
-        jml_tuntas = sum(1 for n in nilai_vals if n >= kkm)
         ringkasan_stat = [
             ("RATA-RATA KELAS", f"{rata_kls:.1f}"),
             ("NILAI TERTINGGI", f"{nilai_max:g}"),
             ("NILAI TERENDAH", f"{nilai_min:g}"),
-            (f"PESERTA TUNTAS (KKM {kkm})", f"{jml_tuntas} / {len(nilai_vals)}"),
         ]
+        if gunakan_kkm:
+            jml_tuntas = sum(1 for n in nilai_vals if n >= kkm)
+            ringkasan_stat.append((f"PESERTA TUNTAS (KKM {kkm})", f"{jml_tuntas} / {len(nilai_vals)}"))
+
         stat_fill = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
         for offset_s, (label_s, val_s) in enumerate(ringkasan_stat):
             r_curr = stat_start_row + offset_s
@@ -789,7 +793,6 @@ def buat_excel_rapi(
 
     ws.freeze_panes = f"A{start_table_row + 1}"
 
-    # Sheet ke-2: Analisis Butir Soal
     if df_butir is not None and not df_butir.empty:
         ws_b = wb.create_sheet(title="Analisis Butir Soal")
         b_cols = max(1, len(df_butir.columns))
@@ -1173,19 +1176,56 @@ st.markdown(
         @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
         html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-family: 'Plus Jakarta Sans', sans-serif !important;
         }
 
         [data-testid="stAppViewContainer"] {
             background-color: #F4F7F6 !important;
+            color-scheme: light !important;
         }
 
         [data-testid="stAppViewContainer"] label,
         [data-testid="stAppViewContainer"] .stMarkdown p,
+        [data-testid="stAppViewContainer"] .stMarkdown span,
         [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
-        [data-testid="stAppViewContainer"] .stProgress p {
+        [data-testid="stAppViewContainer"] .stProgress p,
+        [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] p {
             color: #0F172A !important;
             opacity: 1 !important;
+        }
+
+        [data-testid="stAppViewContainer"] textarea,
+        [data-testid="stAppViewContainer"] input {
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1.5px solid #CBD5E1 !important;
+            -webkit-text-fill-color: #0F172A !important;
+        }
+
+        [data-testid="stAppViewContainer"] [data-testid="stAlert"] {
+            background-color: #E6F4EF !important;
+            color: #064E3B !important;
+            border: 1px solid #6EE7B7 !important;
+            border-radius: 10px !important;
+        }
+        [data-testid="stAppViewContainer"] [data-testid="stAlert"] p,
+        [data-testid="stAppViewContainer"] [data-testid="stAlert"] div {
+            color: #064E3B !important;
+            -webkit-text-fill-color: #064E3B !important;
+        }
+
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] {
+            background-color: #FFFFFF !important;
+            border: 1.5px solid #CBD5E1 !important;
+            border-radius: 10px !important;
+        }
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary,
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary p,
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary span {
+            color: #0F172A !important;
+            font-weight: 700 !important;
+            opacity: 1 !important;
+            -webkit-text-fill-color: #0F172A !important;
         }
 
         [data-testid="stHeader"],
@@ -1209,11 +1249,13 @@ st.markdown(
         }
         section[data-testid="stSidebar"] label,
         section[data-testid="stSidebar"] p,
+        section[data-testid="stSidebar"] span,
         section[data-testid="stSidebar"] h1,
         section[data-testid="stSidebar"] h2,
         section[data-testid="stSidebar"] h3,
         section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
         }
         section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
         section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
@@ -1221,12 +1263,14 @@ st.markdown(
         section[data-testid="stSidebar"] textarea {
             background-color: #044E3A !important;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             border: 1.5px solid #6EE7B7 !important;
             border-radius: 8px !important;
         }
         section[data-testid="stSidebar"] div[data-baseweb="select"] span,
         section[data-testid="stSidebar"] div[data-baseweb="select"] div {
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
         }
         section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
             fill: #FFFFFF !important;
@@ -1234,6 +1278,7 @@ st.markdown(
         section[data-testid="stSidebar"] button {
             background-color: #044E3A !important;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             border: 1.5px solid #6EE7B7 !important;
         }
         section[data-testid="stSidebar"] button:hover {
@@ -1260,8 +1305,12 @@ st.markdown(
             padding: 10px 12px;
             margin-bottom: 14px;
             font-size: 12px;
-            line-height: 1.5;
-            color: #FFFFFF;
+            line-height: 1.55;
+            color: #FFFFFF !important;
+        }
+        .sidebar-periode strong,
+        .sidebar-periode br {
+            color: #FFFFFF !important;
         }
 
         .topbar-box {
@@ -1271,6 +1320,8 @@ st.markdown(
             padding: 12px 18px;
             margin-bottom: 16px;
             display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
             align-items: center;
             justify-content: space-between;
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
@@ -1278,11 +1329,11 @@ st.markdown(
         .topbar-brand {
             font-weight: 800;
             font-size: 16px;
-            color: #067655;
+            color: #067655 !important;
         }
         .topbar-badge {
             background: #ECFDF5;
-            color: #065F46;
+            color: #065F46 !important;
             border: 1px solid #A7F3D0;
             padding: 4px 12px;
             border-radius: 999px;
@@ -1310,16 +1361,16 @@ st.markdown(
             font-weight: 800;
             margin: 0;
             letter-spacing: 0.3px;
-            color: #FFFFFF;
+            color: #FFFFFF !important;
         }
         .banner-sub {
             font-size: 12.5px;
-            color: #D1FAE5;
+            color: #D1FAE5 !important;
             margin: 3px 0 0 0;
         }
         .banner-pill {
             background: #F59E0B;
-            color: #FFFFFF;
+            color: #FFFFFF !important;
             font-weight: 700;
             font-size: 12px;
             padding: 5px 14px;
@@ -1327,7 +1378,7 @@ st.markdown(
         }
         .banner-meta {
             display: grid;
-            grid-template-columns: repeat(4, minmax(120px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
             gap: 12px;
             margin-top: 16px;
             padding-top: 14px;
@@ -1335,19 +1386,19 @@ st.markdown(
             font-size: 12px;
         }
         .banner-meta-label {
-            color: #A7F3D0;
+            color: #A7F3D0 !important;
             font-size: 11px;
             display: block;
         }
         .banner-meta-val {
-            color: #FFFFFF;
+            color: #FFFFFF !important;
             font-weight: 700;
             font-size: 13px;
         }
 
         .kpi-grid {
             display: grid;
-            grid-template-columns: repeat(4, minmax(150px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
             gap: 14px;
             margin-bottom: 18px;
         }
@@ -1363,19 +1414,19 @@ st.markdown(
         }
         .kpi-title {
             font-size: 12px;
-            color: #475569;
+            color: #475569 !important;
             font-weight: 600;
             margin-bottom: 4px;
         }
         .kpi-num {
             font-size: 24px;
             font-weight: 800;
-            color: #0F172A;
+            color: #0F172A !important;
             line-height: 1.1;
         }
         .kpi-hint {
             font-size: 11px;
-            color: #64748B;
+            color: #64748B !important;
             margin-top: 4px;
         }
         .kpi-icon {
@@ -1383,7 +1434,7 @@ st.markdown(
             height: 40px;
             border-radius: 10px;
             background: #ECFDF5;
-            color: #067655;
+            color: #067655 !important;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -1427,13 +1478,13 @@ st.markdown(
         .nomor-ljk {
             font-weight: 700;
             font-size: 13px;
-            color: #0F172A;
+            color: #0F172A !important;
             padding-top: 6px;
             text-align: right;
         }
 
         .daftar-title {
-            color: #065F46;
+            color: #065F46 !important;
             font-size: 18px;
             font-weight: 800;
             margin-top: 10px;
@@ -1500,15 +1551,28 @@ with st.sidebar:
         tahun_ajaran_aktif = ta_otomatis
         semester_aktif = sem_otomatis
 
-    kkm_aktif = int(st.number_input("KKM Kelulusan:", min_value=1, max_value=100, value=75, step=1))
+    opsi_kkm = st.selectbox(
+        "Penerapan KKM:",
+        options=["Terapkan KKM", "Tidak Terapkan KKM"],
+        index=0,
+    )
+    gunakan_kkm = opsi_kkm == "Terapkan KKM"
 
+    if gunakan_kkm:
+        kkm_aktif = int(st.number_input("KKM Kelulusan:", min_value=1, max_value=100, value=75, step=1))
+        ringkasan_kkm = f"KKM: {kkm_aktif}"
+    else:
+        kkm_aktif = 0
+        ringkasan_kkm = "Tanpa KKM"
+
+    # Kotak info akun & masa berlaku ditempatkan di atas/terpisah dari pengaturan KKM
     st.markdown(
         f"""
         <div class="sidebar-periode">
             <strong>Username Terkunci:</strong> {st.session_state["user_aktif"]} ({st.session_state["role_aktif"]})<br>
             <strong>Masa Berlaku:</strong> {st.session_state.get("token_exp_aktif") or "Tanpa Masa Berlaku"}<br>
             <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
-            <strong>Semester:</strong> {semester_aktif} · <strong>KKM:</strong> {kkm_aktif}
+            <strong>Semester:</strong> {semester_aktif} · <strong>{ringkasan_kkm}</strong>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1592,7 +1656,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Pengaturan Identitas Lembaga / Kop Excel
 with st.expander("🏫 Identitas Lembaga / Kop Rekap Excel", expanded=False):
     k_col1, k_col2, k_col3 = st.columns([1.4, 1.4, 1.2])
     with k_col1:
@@ -1613,7 +1676,6 @@ with st.expander("🏫 Identitas Lembaga / Kop Rekap Excel", expanded=False):
         st.success("Identitas lembaga tersimpan.")
         st.rerun()
 
-# Panel Admin: Terbitkan Token + Filter + Backup/Restore JSON
 if st.session_state.get("role_aktif") == "admin":
     with st.expander("🎟️ Admin: Kelola & Backup Token (Admin 6 Digit · Guru 20 Digit)", expanded=False):
         records_tok = muat_tokens_db()
@@ -1827,8 +1889,8 @@ st.markdown(
                 <span class="banner-meta-val">{tahun_ajaran_aktif} · {semester_aktif}</span>
             </div>
             <div>
-                <span class="banner-meta-label">FORMAT DIDUKUNG</span>
-                <span class="banner-meta-val">DOCX, PDF, JPG, PNG, XLSX</span>
+                <span class="banner-meta-label">ATURAN KELULUSAN</span>
+                <span class="banner-meta-val">{ringkasan_kkm}</span>
             </div>
             <div>
                 <span class="banner-meta-label">TOTAL BOBOT MAKSIMAL</span>
@@ -2551,7 +2613,6 @@ else:
         ]
         st.rerun()
 
-# Bagian Hasil & Rekapitulasi (selalu tersedia untuk tambah peserta manual / susulan maupun melihat hasil)
 st.markdown('<div class="section-card">', unsafe_allow_html=True)
 st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — {tingkatan_pilihan} · Kelas {kelas_pilihan}</div>', unsafe_allow_html=True)
 
@@ -2715,16 +2776,18 @@ if hasil_list:
             nis_bersih_final = bersihkan_nis(nis_edit)
             _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
 
-            rekap_rows.append({
+            baris_rekap = {
                 "_idx_absen": idx_absen,
                 "NIS/NISN": nis_bersih_final,
                 "Nama Peserta": str(nama_edit).upper(),
                 "Total Poin": f"{tot_d:g}/{tot_m:g}",
                 "Nilai (0-100)": nilai_bulat,
-                "Ketuntasan": "Tuntas" if nilai_bulat >= kkm_aktif else "Belum Tuntas",
-                "Status Baca": "Perlu Cek Tulisan Samar" if ada_samar else "Jelas",
-                "Ringkasan Evaluasi": d.get("ringkasan_umum", ""),
-            })
+            }
+            if gunakan_kkm:
+                baris_rekap["Ketuntasan"] = "Tuntas" if nilai_bulat >= kkm_aktif else "Belum Tuntas"
+            baris_rekap["Status Baca"] = "Perlu Cek Tulisan Samar" if ada_samar else "Jelas"
+            baris_rekap["Ringkasan Evaluasi"] = d.get("ringkasan_umum", "")
+            rekap_rows.append(baris_rekap)
 
     if rekap_rows:
         st.markdown("---")
@@ -2742,7 +2805,6 @@ if hasil_list:
         df_rekap["NIS/NISN"] = df_rekap["NIS/NISN"].fillna("-").astype(str)
         st.dataframe(df_rekap, use_container_width=True, hide_index=True)
 
-        # Analisis Butir Soal untuk Sheet ke-2 Excel
         baris_butir = []
         for no_b in range(1, jumlah_soal + 1):
             list_p = akumulasi_butir.get(no_b, [])
@@ -2765,6 +2827,7 @@ if hasil_list:
             tingkatan=tingkatan_pilihan,
             tahun_ajaran=tahun_ajaran_aktif,
             semester=semester_aktif,
+            gunakan_kkm=gunakan_kkm,
             kkm=kkm_aktif,
             kop_info=kop_aktif,
             df_butir=df_butir_soal,
