@@ -1,6 +1,7 @@
 from datetime import date, datetime
 import difflib
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -24,10 +25,12 @@ DATA_DIR = Path(".")
 KEY_FILE = DATA_DIR / ".gemini_api_key.txt"
 TOKENS_DB_FILE = DATA_DIR / ".semester_tokens_20d.json"
 KOP_FILE = DATA_DIR / ".kop_lembaga.json"
+SAVED_LOGIN_FILE = DATA_DIR / ".saved_login_session.json"
+SESSION_SIGN_SECRET = os.getenv("APP_SESSION_SECRET", "arcell-pemeriksa-soal-2026-secret")
 
 
 # ==============================================================================
-# HELPER PERIODE SEMESTER, KOP LEMBAGA & TOKEN
+# HELPER PERIODE SEMESTER, KOP LEMBAGA, TOKEN & SIMPAN LOGIN
 # ==============================================================================
 def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
@@ -96,6 +99,79 @@ def buat_token_acak(role: str = "guru") -> str:
         return "".join(str(secrets.randbelow(10)) for _ in range(6))
     digits = "".join(str(secrets.randbelow(10)) for _ in range(20))
     return f"{digits[0:5]}-{digits[5:10]}-{digits[10:15]}-{digits[15:20]}"
+
+
+def buat_signature_login(username_val: str, token_val: str) -> str:
+    pesan = f"{normalisasi_username(username_val)}|{hanya_angka(token_val)}".encode("utf-8")
+    return hmac.new(SESSION_SIGN_SECRET.encode("utf-8"), pesan, hashlib.sha256).hexdigest()[:24]
+
+
+def simpan_login_tersimpan(username_val: str, token_val: str, auto_login: bool = True) -> None:
+    u_bersih = (username_val or "").strip()
+    t_bersih = (token_val or "").strip()
+    sig = buat_signature_login(u_bersih, t_bersih)
+    payload = {
+        "username": u_bersih,
+        "token": t_bersih,
+        "auto_login": bool(auto_login),
+        "sig": sig,
+        "diperbarui": datetime.now().isoformat(),
+    }
+    try:
+        SAVED_LOGIN_FILE.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        st.query_params["u"] = u_bersih
+        st.query_params["t"] = t_bersih
+        st.query_params["sig"] = sig
+        st.query_params["auto"] = "1" if auto_login else "0"
+    except Exception:
+        pass
+
+
+def hapus_login_tersimpan() -> None:
+    try:
+        if SAVED_LOGIN_FILE.exists():
+            SAVED_LOGIN_FILE.unlink()
+    except Exception:
+        pass
+    try:
+        for k_qp in ("u", "t", "sig", "auto"):
+            if k_qp in st.query_params:
+                del st.query_params[k_qp]
+    except Exception:
+        pass
+
+
+def muat_login_tersimpan() -> tuple[str, str, bool, bool]:
+    """
+    Mengembalikan: (username_tersimpan, token_tersimpan, ingat_aktif, auto_login_aktif)
+    """
+    qp_u = str(st.query_params.get("u", "") or "").strip()
+    qp_t = str(st.query_params.get("t", "") or "").strip()
+    qp_sig = str(st.query_params.get("sig", "") or "").strip()
+    qp_auto = str(st.query_params.get("auto", "1") or "1").strip() == "1"
+
+    if qp_u and qp_t and qp_sig:
+        expected_sig = buat_signature_login(qp_u, qp_t)
+        if hmac.compare_digest(qp_sig, expected_sig):
+            return qp_u, qp_t, True, qp_auto
+
+    if SAVED_LOGIN_FILE.exists():
+        try:
+            data = json.loads(SAVED_LOGIN_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                s_u = str(data.get("username", "") or "").strip()
+                s_t = str(data.get("token", "") or "").strip()
+                s_sig = str(data.get("sig", "") or "").strip()
+                s_auto = bool(data.get("auto_login", True))
+                if s_u and s_t and hmac.compare_digest(s_sig, buat_signature_login(s_u, s_t)):
+                    return s_u, s_t, True, s_auto
+        except Exception:
+            pass
+
+    return "", "", True, True
 
 
 def _seed_token_awal() -> list[dict]:
@@ -896,10 +972,29 @@ if "hasil_evaluasi_tersimpan" not in st.session_state:
     st.session_state["hasil_evaluasi_tersimpan"] = []
 if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
+if "auto_login_dicoba" not in st.session_state:
+    st.session_state["auto_login_dicoba"] = False
+
+saved_u, saved_t, saved_ingat, saved_auto = muat_login_tersimpan()
+if (
+    not st.session_state["sudah_login"]
+    and not st.session_state["auto_login_dicoba"]
+    and saved_u
+    and saved_t
+    and saved_auto
+):
+    st.session_state["auto_login_dicoba"] = True
+    ok_auto, u_auto, role_auto, exp_auto, _ = verifikasi_dan_kunci_token_login(saved_u, saved_t)
+    if ok_auto:
+        st.session_state["sudah_login"] = True
+        st.session_state["user_aktif"] = u_auto
+        st.session_state["role_aktif"] = role_auto
+        st.session_state["token_exp_aktif"] = exp_auto
 
 
 def tampilkan_halaman_login():
     ta_now, _ = deteksi_periode_otomatis()
+    def_u, def_t, def_ingat, def_auto = muat_login_tersimpan()
 
     st.markdown(
         """
@@ -908,16 +1003,11 @@ def tampilkan_halaman_login():
 
             html, body, [data-testid="stAppViewContainer"] {
                 font-family: 'Plus Jakarta Sans', sans-serif !important;
+                color-scheme: light !important;
                 background:
                     radial-gradient(circle at 12% 18%, rgba(16, 185, 129, 0.22) 0%, transparent 38%),
                     radial-gradient(circle at 88% 82%, rgba(245, 158, 11, 0.14) 0%, transparent 40%),
                     linear-gradient(145deg, #06281E 0%, #0B3B2C 52%, #051E17 100%) !important;
-            }
-
-            [data-testid="stAppViewContainer"] p,
-            [data-testid="stAppViewContainer"] label,
-            [data-testid="stAppViewContainer"] div {
-                color: #0F172A;
             }
 
             [data-testid="stHeader"],
@@ -927,8 +1017,8 @@ def tampilkan_halaman_login():
             }
 
             .block-container {
-                padding-top: 2.6rem !important;
-                padding-bottom: 2.6rem !important;
+                padding-top: 2.2rem !important;
+                padding-bottom: 2.2rem !important;
                 max-width: 1080px !important;
             }
 
@@ -936,7 +1026,7 @@ def tampilkan_halaman_login():
                 background: linear-gradient(160deg, rgba(16, 185, 129, 0.16) 0%, rgba(6, 78, 59, 0.35) 100%);
                 border: 1px solid rgba(110, 231, 183, 0.25);
                 border-radius: 20px;
-                padding: 32px 28px;
+                padding: 28px 24px;
                 height: 100%;
                 display: flex;
                 flex-direction: column;
@@ -948,31 +1038,34 @@ def tampilkan_halaman_login():
                 background: rgba(16, 185, 129, 0.22);
                 border: 1px solid rgba(110, 231, 183, 0.45);
                 color: #A7F3D0 !important;
+                -webkit-text-fill-color: #A7F3D0 !important;
                 font-size: 11.5px;
                 font-weight: 700;
                 letter-spacing: 0.6px;
                 text-transform: uppercase;
                 padding: 5px 12px;
                 border-radius: 999px;
-                margin-bottom: 16px;
+                margin-bottom: 14px;
             }
             .brand-heading {
-                font-size: 27px;
+                font-size: 26px;
                 font-weight: 800;
                 line-height: 1.22;
                 color: #FFFFFF !important;
+                -webkit-text-fill-color: #FFFFFF !important;
                 margin: 0 0 12px 0;
             }
             .brand-desc {
                 font-size: 13.5px;
                 line-height: 1.6;
                 color: #D1FAE5 !important;
-                margin: 0 0 22px 0;
+                -webkit-text-fill-color: #D1FAE5 !important;
+                margin: 0 0 20px 0;
             }
             .brand-features {
                 display: grid;
                 gap: 10px;
-                margin-bottom: 22px;
+                margin-bottom: 20px;
             }
             .brand-feat-item {
                 background: rgba(4, 30, 23, 0.55);
@@ -981,21 +1074,24 @@ def tampilkan_halaman_login():
                 padding: 11px 14px;
                 font-size: 12.5px;
                 color: #ECFDF5 !important;
+                -webkit-text-fill-color: #ECFDF5 !important;
             }
             .brand-feat-item strong {
                 color: #6EE7B7 !important;
+                -webkit-text-fill-color: #6EE7B7 !important;
             }
             .brand-footer-meta {
                 border-top: 1px solid rgba(110, 231, 183, 0.2);
                 padding-top: 14px;
                 font-size: 12px;
                 color: #A7F3D0 !important;
+                -webkit-text-fill-color: #A7F3D0 !important;
             }
 
             div[data-testid="stVerticalBlockBorderWrapper"] {
                 background-color: #FFFFFF !important;
                 border-radius: 20px !important;
-                padding: 30px 30px 26px 30px !important;
+                padding: 26px 24px 24px 24px !important;
                 box-shadow: 0 24px 52px rgba(0, 0, 0, 0.36) !important;
                 border: 1px solid #E2E8F0 !important;
             }
@@ -1006,24 +1102,28 @@ def tampilkan_halaman_login():
                 text-transform: uppercase;
                 letter-spacing: 0.7px;
                 color: #067655 !important;
+                -webkit-text-fill-color: #067655 !important;
                 margin-bottom: 4px !important;
             }
             .judul-login {
-                font-size: 23px !important;
+                font-size: 22px !important;
                 font-weight: 800 !important;
                 color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
                 margin: 0 0 4px 0 !important;
             }
             .subjudul-login {
                 font-size: 13px !important;
                 font-weight: 500 !important;
-                color: #475569 !important;
-                margin: 0 0 20px 0 !important;
+                color: #334155 !important;
+                -webkit-text-fill-color: #334155 !important;
+                margin: 0 0 18px 0 !important;
             }
             .label-field {
-                font-size: 12.5px !important;
-                font-weight: 700 !important;
-                color: #1E293B !important;
+                font-size: 13px !important;
+                font-weight: 800 !important;
+                color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
                 margin-bottom: 6px !important;
             }
 
@@ -1038,28 +1138,50 @@ def tampilkan_halaman_login():
                 display: none !important;
             }
 
-            div[data-testid="stForm"] input {
-                background-color: #F8FAFC !important;
+            div[data-testid="stForm"] input,
+            div[data-testid="stForm"] div[data-baseweb="input"] > div {
+                background-color: #FFFFFF !important;
                 color: #0F172A !important;
-                border: 1.5px solid #CBD5E1 !important;
+                -webkit-text-fill-color: #0F172A !important;
+                border: 1.5px solid #94A3B8 !important;
                 border-radius: 10px !important;
+                font-size: 15px !important;
+                font-weight: 600 !important;
+                opacity: 1 !important;
+            }
+            div[data-testid="stForm"] input {
                 padding: 11px 14px !important;
-                font-size: 14px !important;
+            }
+            div[data-testid="stForm"] input::placeholder {
+                color: #475569 !important;
+                -webkit-text-fill-color: #475569 !important;
+                opacity: 1 !important;
+                font-weight: 500 !important;
             }
             div[data-testid="stForm"] input:focus {
                 border-color: #067655 !important;
                 background-color: #FFFFFF !important;
             }
 
+            div[data-testid="stForm"] [data-testid="stCheckbox"] label p,
+            div[data-testid="stForm"] [data-testid="stCheckbox"] label span {
+                color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
+                font-size: 13px !important;
+                font-weight: 600 !important;
+                opacity: 1 !important;
+            }
+
             div[data-testid="stFormSubmitButton"] button {
                 background: linear-gradient(135deg, #067655 0%, #055E43 100%) !important;
                 color: #FFFFFF !important;
+                -webkit-text-fill-color: #FFFFFF !important;
                 font-weight: 700 !important;
                 font-size: 14.5px !important;
                 border-radius: 10px !important;
                 padding: 11px 20px !important;
                 border: none !important;
-                margin-top: 12px !important;
+                margin-top: 10px !important;
                 box-shadow: 0 8px 18px rgba(6, 118, 85, 0.25) !important;
             }
             div[data-testid="stFormSubmitButton"] button:hover {
@@ -1069,15 +1191,17 @@ def tampilkan_halaman_login():
             .bantuan-admin-box {
                 margin-top: 14px;
                 background: #F8FAFC !important;
-                border: 1px dashed #CBD5E1 !important;
+                border: 1px dashed #94A3B8 !important;
                 border-radius: 10px !important;
                 padding: 11px 14px !important;
-                font-size: 12px !important;
+                font-size: 12.5px !important;
                 line-height: 1.5 !important;
-                color: #475569 !important;
+                color: #334155 !important;
+                -webkit-text-fill-color: #334155 !important;
             }
             .bantuan-admin-box strong {
                 color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
             }
         </style>
         """,
@@ -1130,27 +1254,47 @@ def tampilkan_halaman_login():
                 st.markdown('<div class="label-field">Username</div>', unsafe_allow_html=True)
                 u_in = st.text_input(
                     "Username",
+                    value=def_u,
                     placeholder="Masukkan username Anda",
                     label_visibility="collapsed",
                 )
                 st.markdown('<div class="label-field" style="margin-top:12px;">Kode Token</div>', unsafe_allow_html=True)
                 t_in = st.text_input(
                     "Kode Token",
+                    value=def_t,
                     placeholder="Masukkan kode token Anda",
                     label_visibility="collapsed",
                 )
+
+                c_chk1, c_chk2 = st.columns(2)
+                with c_chk1:
+                    ingat_login = st.checkbox("Ingat username & token", value=def_ingat)
+                with c_chk2:
+                    auto_masuk = st.checkbox("Masuk otomatis", value=def_auto)
+
                 klik_masuk = st.form_submit_button("✓ Verifikasi & Masuk", use_container_width=True)
 
                 if klik_masuk:
                     ok, u_res, role_res, exp_res, err_msg = verifikasi_dan_kunci_token_login(u_in, t_in)
                     if ok:
+                        if ingat_login:
+                            simpan_login_tersimpan(u_in, t_in, auto_login=auto_masuk)
+                        else:
+                            hapus_login_tersimpan()
                         st.session_state["sudah_login"] = True
                         st.session_state["user_aktif"] = u_res
                         st.session_state["role_aktif"] = role_res
                         st.session_state["token_exp_aktif"] = exp_res
+                        st.session_state["auto_login_dicoba"] = True
                         st.rerun()
                     else:
                         st.error(err_msg)
+
+            if def_u or def_t:
+                if st.button("🗑️ Hapus Username & Token Tersimpan"):
+                    hapus_login_tersimpan()
+                    st.session_state["auto_login_dicoba"] = True
+                    st.rerun()
 
             st.markdown(
                 """
@@ -1191,6 +1335,7 @@ st.markdown(
         [data-testid="stAppViewContainer"] .stProgress p,
         [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] p {
             color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
             opacity: 1 !important;
         }
 
@@ -1198,8 +1343,15 @@ st.markdown(
         [data-testid="stAppViewContainer"] input {
             background-color: #FFFFFF !important;
             color: #0F172A !important;
-            border: 1.5px solid #CBD5E1 !important;
             -webkit-text-fill-color: #0F172A !important;
+            border: 1.5px solid #94A3B8 !important;
+            opacity: 1 !important;
+        }
+        [data-testid="stAppViewContainer"] textarea::placeholder,
+        [data-testid="stAppViewContainer"] input::placeholder {
+            color: #475569 !important;
+            -webkit-text-fill-color: #475569 !important;
+            opacity: 1 !important;
         }
 
         [data-testid="stAppViewContainer"] [data-testid="stAlert"] {
@@ -1216,16 +1368,16 @@ st.markdown(
 
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] {
             background-color: #FFFFFF !important;
-            border: 1.5px solid #CBD5E1 !important;
+            border: 1.5px solid #94A3B8 !important;
             border-radius: 10px !important;
         }
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary,
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary p,
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary span {
             color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
             font-weight: 700 !important;
             opacity: 1 !important;
-            -webkit-text-fill-color: #0F172A !important;
         }
 
         [data-testid="stHeader"],
@@ -1307,10 +1459,12 @@ st.markdown(
             font-size: 12px;
             line-height: 1.55;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
         }
         .sidebar-periode strong,
         .sidebar-periode br {
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
         }
 
         .topbar-box {
@@ -1330,10 +1484,12 @@ st.markdown(
             font-weight: 800;
             font-size: 16px;
             color: #067655 !important;
+            -webkit-text-fill-color: #067655 !important;
         }
         .topbar-badge {
             background: #ECFDF5;
             color: #065F46 !important;
+            -webkit-text-fill-color: #065F46 !important;
             border: 1px solid #A7F3D0;
             padding: 4px 12px;
             border-radius: 999px;
@@ -1362,15 +1518,18 @@ st.markdown(
             margin: 0;
             letter-spacing: 0.3px;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
         }
         .banner-sub {
             font-size: 12.5px;
             color: #D1FAE5 !important;
+            -webkit-text-fill-color: #D1FAE5 !important;
             margin: 3px 0 0 0;
         }
         .banner-pill {
             background: #F59E0B;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             font-weight: 700;
             font-size: 12px;
             padding: 5px 14px;
@@ -1387,11 +1546,13 @@ st.markdown(
         }
         .banner-meta-label {
             color: #A7F3D0 !important;
+            -webkit-text-fill-color: #A7F3D0 !important;
             font-size: 11px;
             display: block;
         }
         .banner-meta-val {
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             font-weight: 700;
             font-size: 13px;
         }
@@ -1415,6 +1576,7 @@ st.markdown(
         .kpi-title {
             font-size: 12px;
             color: #475569 !important;
+            -webkit-text-fill-color: #475569 !important;
             font-weight: 600;
             margin-bottom: 4px;
         }
@@ -1422,11 +1584,13 @@ st.markdown(
             font-size: 24px;
             font-weight: 800;
             color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
             line-height: 1.1;
         }
         .kpi-hint {
             font-size: 11px;
             color: #64748B !important;
+            -webkit-text-fill-color: #64748B !important;
             margin-top: 4px;
         }
         .kpi-icon {
@@ -1435,6 +1599,7 @@ st.markdown(
             border-radius: 10px;
             background: #ECFDF5;
             color: #067655 !important;
+            -webkit-text-fill-color: #067655 !important;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -1454,6 +1619,7 @@ st.markdown(
         button[kind="primary"] {
             background-color: #067655 !important;
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             font-weight: 700 !important;
             border-radius: 8px !important;
             border: 1px solid #055E43 !important;
@@ -1465,6 +1631,7 @@ st.markdown(
         button[kind="secondary"] {
             background-color: #FFFFFF !important;
             color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
             font-weight: 700 !important;
             border-radius: 6px !important;
             border: 1px solid #CBD5E1 !important;
@@ -1479,12 +1646,14 @@ st.markdown(
             font-weight: 700;
             font-size: 13px;
             color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
             padding-top: 6px;
             text-align: right;
         }
 
         .daftar-title {
             color: #065F46 !important;
+            -webkit-text-fill-color: #065F46 !important;
             font-size: 18px;
             font-weight: 800;
             margin-top: 10px;
@@ -1565,7 +1734,6 @@ with st.sidebar:
         kkm_aktif = 0
         ringkasan_kkm = "Tanpa KKM"
 
-    # Kotak info akun & masa berlaku ditempatkan di atas/terpisah dari pengaturan KKM
     st.markdown(
         f"""
         <div class="sidebar-periode">
@@ -1644,6 +1812,12 @@ with st.sidebar:
         st.session_state["sudah_login"] = False
         st.session_state["user_aktif"] = ""
         st.session_state["role_aktif"] = "guru"
+        st.session_state["auto_login_dicoba"] = True
+        try:
+            if "auto" in st.query_params:
+                st.query_params["auto"] = "0"
+        except Exception:
+            pass
         st.rerun()
 
 st.markdown(
