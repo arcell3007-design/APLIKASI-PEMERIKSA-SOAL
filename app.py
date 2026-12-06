@@ -1307,8 +1307,25 @@ st.markdown(
 if st.session_state.get("role_aktif") == "admin":
     with st.expander("🎟️ Admin: Terbitkan Token 20 Digit Terkunci per Username & Semester", expanded=False):
         records_tok = muat_tokens_db()
-        if "draft_token_20" not in st.session_state:
+if "draft_token_20" not in st.session_state:
             st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+
+        def _acak_token_callback():
+            st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+
+        def _terbitkan_token_callback(u_val, tok_val, exp_val, per_val, role_val):
+            ok_t, msg_t, _ = terbitkan_token_terkunci(
+                username_terikat=u_val,
+                berlaku_sampai=exp_val,
+                periode=per_val,
+                role=role_val,
+                token_kustom_20=tok_val,
+            )
+            if ok_t:
+                st.session_state["token_terbit_msg"] = ("success", msg_t)
+                st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+            else:
+                st.session_state["token_terbit_msg"] = ("error", msg_t)
 
         a_col1, a_col2, a_col3, a_col4 = st.columns([1.4, 1.8, 1.3, 1.0])
         with a_col1:
@@ -1322,24 +1339,28 @@ if st.session_state.get("role_aktif") == "admin":
 
         b_col1, b_col2 = st.columns([1.2, 2.2])
         with b_col1:
-            if st.button("🎲 Acak Token 20 Digit Baru"):
-                st.session_state["draft_token_20"] = buat_token_20_digit_acak()
-                st.rerun()
+            st.button("🎲 Acak Token 20 Digit Baru", on_click=_acak_token_callback)
         with b_col2:
-            if st.button("🔒 Terbitkan & Kunci ke Username", type="primary"):
-                ok_t, msg_t, _ = terbitkan_token_terkunci(
-                    username_terikat=u_target,
-                    berlaku_sampai=exp_semester_in,
-                    periode=f"{tahun_ajaran_aktif} · {semester_aktif}",
-                    role=role_target,
-                    token_kustom_20=tok_20_in,
-                )
-                if ok_t:
-                    st.success(msg_t)
-                    st.session_state["draft_token_20"] = buat_token_20_digit_acak()
-                    st.rerun()
-                else:
-                    st.error(msg_t)
+            st.button(
+                "🔒 Terbitkan & Kunci ke Username",
+                type="primary",
+                on_click=_terbitkan_token_callback,
+                args=(
+                    u_target,
+                    tok_20_in,
+                    exp_semester_in,
+                    f"{tahun_ajaran_aktif} · {semester_aktif}",
+                    role_target,
+                ),
+            )
+
+        status_terbit = st.session_state.pop("token_terbit_msg", None)
+        if status_terbit:
+            jenis_msg, isi_msg = status_terbit
+            if jenis_msg == "success":
+                st.success(isi_msg)
+            else:
+                st.error(isi_msg)
 
         if records_tok:
             st.markdown("**Daftar Token 20 Digit Terkunci:**")
