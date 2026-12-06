@@ -771,7 +771,7 @@ class EvaluasiMultiPeserta(BaseModel):
 
 
 st.set_page_config(
-    page_title="Pemeriksa Soal - PONPES AR-RAHMAN DDI GALLA RAYA",
+    page_title="Pemeriksa Soal - Sistem Koreksi & Rekap Nilai",
     page_icon="📝",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -914,18 +914,7 @@ def tampilkan_halaman_login():
                 font-size: 13px !important;
                 font-weight: 500 !important;
                 color: #475569 !important;
-                margin: 0 0 16px 0 !important;
-            }
-            .info-semester-chip {
-                background: #F0FDF4 !important;
-                border: 1px solid #BBF7D0 !important;
-                color: #065F46 !important;
-                border-radius: 12px !important;
-                padding: 11px 14px !important;
-                font-size: 12px !important;
-                font-weight: 600 !important;
-                margin-bottom: 18px !important;
-                line-height: 1.45;
+                margin: 0 0 20px 0 !important;
             }
             .label-field {
                 font-size: 12.5px !important;
@@ -997,23 +986,23 @@ def tampilkan_halaman_login():
                     <div class="brand-tag">Enterprise Exam Grading Suite</div>
                     <h1 class="brand-heading">Sistem Koreksi & Rekap Nilai Akademik</h1>
                     <p class="brand-desc">
-                        Platform pemeriksaan lembar jawaban cerdas untuk <strong>PONPES AR-RAHMAN DDI GALLA RAYA</strong>
-                        dengan validasi token terkunci per akun, deteksi NISN otomatis, dan ekspor Excel siap arsip.
+                        Platform pemeriksaan lembar jawaban cerdas dengan autentikasi token terkunci per akun,
+                        deteksi NISN otomatis, dan rekapitulasi nilai siap ekspor.
                     </p>
                     <div class="brand-features">
                         <div class="brand-feat-item">
-                            <strong>🔒 Kunci Akun & Masa Semester:</strong> Token guru 20 digit terkunci pada satu username & berakhir otomatis per semester.
+                            <strong>🔒 Kunci Akun & Masa Semester:</strong> Token terkunci pada username terdaftar dan mengikuti masa berlaku yang ditetapkan.
                         </div>
                         <div class="brand-feat-item">
-                            <strong>⚡ Akses Administrator 6 Digit:</strong> Token admin 6 digit berlaku permanen tanpa batas waktu semester.
+                            <strong>⚡ Koreksi PG & Essay Terstruktur:</strong> Penilaian otomatis dengan bobot poin per nomor serta penyesuaian manual yang fleksibel.
                         </div>
                         <div class="brand-feat-item">
-                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun kop madrasah, identitas rombel, poin, dan nilai skala 0–100.
+                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas kelas, total poin, dan nilai skala 0–100 dalam format siap unduh.
                         </div>
                     </div>
                 </div>
                 <div class="brand-footer-meta">
-                    Periode Berjalan: <strong>{ta_now} · {sem_now}</strong> · Batas Semester Guru: <strong>{exp_now}</strong>
+                    Periode Berjalan: <strong>{ta_now} · {sem_now}</strong> · Batas Semester: <strong>{exp_now}</strong>
                 </div>
             </div>
             """,
@@ -1025,11 +1014,7 @@ def tampilkan_halaman_login():
             st.markdown('<div class="login-kicker">Autentikasi Token</div>', unsafe_allow_html=True)
             st.markdown('<div class="judul-login">Masuk ke Workspace</div>', unsafe_allow_html=True)
             st.markdown(
-                '<div class="subjudul-login">Gunakan username terdaftar beserta token resmi dari administrator.</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                f'<div class="info-semester-chip">Semester Aktif: <b>{ta_now} ({sem_now})</b><br>Format Token: <b>6 Digit</b> (Admin · Tanpa Masa Berlaku) · <b>20 Digit</b> (Guru · s.d. {exp_now})</div>',
+                '<div class="subjudul-login">Gunakan username terdaftar beserta kode token akses Anda.</div>',
                 unsafe_allow_html=True,
             )
 
@@ -1040,10 +1025,10 @@ def tampilkan_halaman_login():
                     placeholder="Masukkan username Anda",
                     label_visibility="collapsed",
                 )
-                st.markdown('<div class="label-field" style="margin-top:12px;">Kode Token (6 Digit Admin / 20 Digit Guru)</div>', unsafe_allow_html=True)
+                st.markdown('<div class="label-field" style="margin-top:12px;">Kode Token</div>', unsafe_allow_html=True)
                 t_in = st.text_input(
                     "Kode Token",
-                    placeholder="Contoh: 849201 atau 56473-82910-65748-39201",
+                    placeholder="Masukkan kode token Anda",
                     label_visibility="collapsed",
                 )
                 klik_masuk = st.form_submit_button("✓ Verifikasi & Masuk", use_container_width=True)
