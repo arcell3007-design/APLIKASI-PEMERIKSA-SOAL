@@ -26,7 +26,7 @@ TOKENS_DB_FILE = DATA_DIR / ".semester_tokens_20d.json"
 
 
 # ==============================================================================
-# HELPER PERIODE SEMESTER & TOKEN 20 DIGIT TERKUNCI PER USERNAME
+# HELPER PERIODE SEMESTER & TOKEN (ADMIN 6 DIGIT TANPA EXP | GURU 20 DIGIT SEM)
 # ==============================================================================
 def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
@@ -52,45 +52,51 @@ def normalisasi_username(u: str) -> str:
     return re.sub(r"\s+", "", (u or "").strip().lower())
 
 
-def normalisasi_token_20_digit(token_raw: str) -> str:
-    return re.sub(r"\D", "", token_raw or "")
+def hanya_angka(raw: str) -> str:
+    return re.sub(r"\D", "", raw or "")
 
 
-def format_token_20_tampil(digits_20: str) -> str:
-    angka = normalisasi_token_20_digit(digits_20)
+def format_token_tampil(digits: str, role: str = "guru") -> str:
+    angka = hanya_angka(digits)
+    if role == "admin":
+        return angka[:6]
     if len(angka) == 20:
         return f"{angka[0:5]}-{angka[5:10]}-{angka[10:15]}-{angka[15:20]}"
-    return (digits_20 or "").strip()
+    return (digits or "").strip()
 
 
-def hash_token_20(token_raw: str) -> str:
-    angka = normalisasi_token_20_digit(token_raw)
+def hash_token_angka(token_raw: str) -> str:
+    angka = hanya_angka(token_raw)
     return hashlib.sha256(angka.encode("utf-8")).hexdigest()
 
 
-def buat_token_20_digit_acak() -> str:
+def buat_token_acak(role: str = "guru") -> str:
+    if role == "admin":
+        return "".join(str(secrets.randbelow(10)) for _ in range(6))
     digits = "".join(str(secrets.randbelow(10)) for _ in range(20))
     return f"{digits[0:5]}-{digits[5:10]}-{digits[10:15]}-{digits[15:20]}"
 
 
 def _seed_token_awal() -> list[dict]:
     """
-    Token awal contoh saat database baru dibuat (bisa dikelola penuh oleh admin).
+    Token awal:
+    - admin: 6 digit ("849201"), tanpa masa berlaku (berlaku_sampai = None).
+    - guru: 20 digit ("56473-82910-65748-39201"), berlaku sampai akhir semester berjalan.
     """
     periode_str = f"{deteksi_periode_otomatis()[0]} · {deteksi_periode_otomatis()[1]}"
-    exp_str = akhir_semester_otomatis()
-    tok_admin = "10293-84756-19283-74650"
+    exp_guru = akhir_semester_otomatis()
+    tok_admin = "849201"
     tok_guru = "56473-82910-65748-39201"
     return [
         {
             "id": "TOK-ADMIN-INIT",
-            "token_hash": hash_token_20(tok_admin),
+            "token_hash": hash_token_angka(tok_admin),
             "token_preview": tok_admin,
             "username_terikat": "admin",
             "username_tampil": "admin",
             "role": "admin",
-            "periode": periode_str,
-            "berlaku_sampai": exp_str,
+            "periode": "Permanen (Tanpa Masa Berlaku)",
+            "berlaku_sampai": None,
             "aktif": True,
             "sudah_diklaim": False,
             "diklaim_pada": None,
@@ -98,13 +104,13 @@ def _seed_token_awal() -> list[dict]:
         },
         {
             "id": "TOK-GURU-INIT",
-            "token_hash": hash_token_20(tok_guru),
+            "token_hash": hash_token_angka(tok_guru),
             "token_preview": tok_guru,
             "username_terikat": "guru",
             "username_tampil": "guru",
             "role": "guru",
             "periode": periode_str,
-            "berlaku_sampai": exp_str,
+            "berlaku_sampai": exp_guru,
             "aktif": True,
             "sudah_diklaim": False,
             "diklaim_pada": None,
@@ -134,6 +140,9 @@ def cek_status_token_record(rec: dict) -> tuple[bool, str]:
     if not rec.get("aktif", True):
         return False, "Dinonaktifkan Admin"
 
+    if rec.get("role") == "admin" or not rec.get("berlaku_sampai"):
+        return True, "Aktif (Tanpa Masa Berlaku)"
+
     tgl_exp_str = str(rec.get("berlaku_sampai", "")).strip()
     if tgl_exp_str:
         try:
@@ -147,35 +156,45 @@ def cek_status_token_record(rec: dict) -> tuple[bool, str]:
 
 def terbitkan_token_terkunci(
     username_terikat: str,
-    berlaku_sampai: str,
+    berlaku_sampai: str | None,
     periode: str,
     role: str = "guru",
-    token_kustom_20: str = "",
+    token_kustom: str = "",
 ) -> tuple[bool, str, str]:
     u_tampil = (username_terikat or "").strip()
     u_key = normalisasi_username(u_tampil)
     if len(u_key) < 3:
         return False, "Username terikat minimal 3 karakter.", ""
 
-    try:
-        date.fromisoformat(berlaku_sampai.strip())
-    except ValueError:
-        return False, "Format tanggal berakhir harus YYYY-MM-DD.", ""
+    panjang_wajib = 6 if role == "admin" else 20
+    exp_final: str | None = None
 
-    if token_kustom_20.strip():
-        angka = normalisasi_token_20_digit(token_kustom_20)
-        if len(angka) != 20:
-            return False, "Token kustom harus tepat 20 digit angka.", ""
-        token_tampil = format_token_20_tampil(angka)
+    if role == "admin":
+        exp_final = None
+        periode_final = "Permanen (Tanpa Masa Berlaku)"
     else:
-        token_tampil = buat_token_20_digit_acak()
+        exp_str = (berlaku_sampai or "").strip()
+        try:
+            date.fromisoformat(exp_str)
+        except ValueError:
+            return False, "Format tanggal berakhir harus YYYY-MM-DD.", ""
+        exp_final = exp_str
+        periode_final = periode.strip()
 
-    h_baru = hash_token_20(token_tampil)
+    if token_kustom.strip():
+        angka = hanya_angka(token_kustom)
+        if len(angka) != panjang_wajib:
+            return False, f"Token {role} harus tepat {panjang_wajib} digit angka.", ""
+        token_tampil = format_token_tampil(angka, role=role)
+    else:
+        token_tampil = buat_token_acak(role=role)
+
+    h_baru = hash_token_angka(token_tampil)
     records = muat_tokens_db()
 
     for r in records:
         if secrets.compare_digest(r.get("token_hash", ""), h_baru):
-            return False, "Token 20 digit ini sudah pernah dibuat, silakan acak ulang.", ""
+            return False, "Token ini sudah pernah dibuat, silakan acak ulang.", ""
 
     new_rec = {
         "id": f"TOK-{secrets.token_hex(4).upper()}",
@@ -184,8 +203,8 @@ def terbitkan_token_terkunci(
         "username_terikat": u_key,
         "username_tampil": u_tampil,
         "role": role,
-        "periode": periode.strip(),
-        "berlaku_sampai": berlaku_sampai.strip(),
+        "periode": periode_final,
+        "berlaku_sampai": exp_final,
         "aktif": True,
         "sudah_diklaim": False,
         "diklaim_pada": None,
@@ -193,7 +212,7 @@ def terbitkan_token_terkunci(
     }
     records.append(new_rec)
     simpan_tokens_db(records)
-    return True, f"Token 20 digit berhasil dibuat & dikunci ke username '{u_tampil}'.", token_tampil
+    return True, f"Token {panjang_wajib} digit untuk '{u_tampil}' ({role}) berhasil dibuat.", token_tampil
 
 
 def verifikasi_dan_kunci_token_login(
@@ -201,21 +220,26 @@ def verifikasi_dan_kunci_token_login(
     token_input: str,
 ) -> tuple[bool, str, str, str, str]:
     """
-    Mengembalikan: (sukses, username_tampil, role, berlaku_sampai, pesan_error)
+    Mengembalikan: (sukses, username_tampil, role, label_masa_berlaku, pesan_error)
     """
     u_in = normalisasi_username(username_input)
-    angka_tok = normalisasi_token_20_digit(token_input)
+    angka_tok = hanya_angka(token_input)
 
     if not u_in:
         return False, "", "", "", "Masukkan username terlebih dahulu."
-    if len(angka_tok) != 20:
-        return False, "", "", "", "Token harus terdiri dari 20 digit angka."
+    if len(angka_tok) not in (6, 20):
+        return False, "", "", "", "Token harus terdiri dari 6 digit (Admin) atau 20 digit (Guru)."
 
-    h_in = hash_token_20(angka_tok)
+    h_in = hash_token_angka(angka_tok)
     records = muat_tokens_db()
 
     for rec in records:
         if secrets.compare_digest(rec.get("token_hash", ""), h_in):
+            role_rec = rec.get("role", "guru")
+            panjang_cocok = 6 if role_rec == "admin" else 20
+            if len(angka_tok) != panjang_cocok:
+                return False, "", "", "", f"Format panjang token tidak sesuai untuk peran {role_rec}."
+
             if not rec.get("aktif", True):
                 return False, "", "", "", "Token ini telah dinonaktifkan oleh admin."
 
@@ -225,11 +249,11 @@ def verifikasi_dan_kunci_token_login(
                     "",
                     "",
                     "",
-                    "Token 20 digit ini terkunci untuk username lain dan tidak dapat digunakan oleh akun ini.",
+                    "Token ini terkunci untuk username lain dan tidak dapat digunakan oleh akun ini.",
                 )
 
-            tgl_exp_str = str(rec.get("berlaku_sampai", "")).strip()
-            if tgl_exp_str:
+            tgl_exp_str = str(rec.get("berlaku_sampai") or "").strip()
+            if role_rec != "admin" and tgl_exp_str:
                 try:
                     if date.today() > date.fromisoformat(tgl_exp_str):
                         return (
@@ -247,15 +271,16 @@ def verifikasi_dan_kunci_token_login(
                 rec["diklaim_pada"] = datetime.now().isoformat()
                 simpan_tokens_db(records)
 
+            label_exp = "Tanpa Masa Berlaku" if role_rec == "admin" or not tgl_exp_str else tgl_exp_str
             return (
                 True,
                 rec.get("username_tampil", u_in),
-                rec.get("role", "guru"),
-                tgl_exp_str,
+                role_rec,
+                label_exp,
                 "",
             )
 
-    return False, "", "", "", "Token 20 digit tidak ditemukan atau tidak cocok."
+    return False, "", "", "", "Token tidak ditemukan atau tidak cocok dengan username."
 
 
 # ==============================================================================
@@ -780,9 +805,9 @@ def tampilkan_halaman_login():
             html, body, [data-testid="stAppViewContainer"] {
                 font-family: 'Plus Jakarta Sans', sans-serif !important;
                 background:
-                    radial-gradient(circle at 18% 35%, rgba(163, 230, 53, 0.22) 0%, transparent 28%),
-                    radial-gradient(circle at 85% 78%, rgba(52, 211, 153, 0.24) 0%, transparent 32%),
-                    linear-gradient(135deg, #067655 0%, #0E8A68 50%, #055E43 100%) !important;
+                    radial-gradient(circle at 12% 18%, rgba(16, 185, 129, 0.22) 0%, transparent 38%),
+                    radial-gradient(circle at 88% 82%, rgba(245, 158, 11, 0.14) 0%, transparent 40%),
+                    linear-gradient(145deg, #06281E 0%, #0B3B2C 52%, #051E17 100%) !important;
             }
 
             [data-testid="stAppViewContainer"] p,
@@ -798,46 +823,115 @@ def tampilkan_halaman_login():
             }
 
             .block-container {
-                padding-top: 2.4rem !important;
-                padding-bottom: 2.4rem !important;
-                max-width: 1050px !important;
+                padding-top: 2.6rem !important;
+                padding-bottom: 2.6rem !important;
+                max-width: 1080px !important;
             }
 
+            .brand-hero {
+                background: linear-gradient(160deg, rgba(16, 185, 129, 0.16) 0%, rgba(6, 78, 59, 0.35) 100%);
+                border: 1px solid rgba(110, 231, 183, 0.25);
+                border-radius: 20px;
+                padding: 32px 28px;
+                height: 100%;
+                display: flex;
+                flex-direction: column;
+                justify-content: space-between;
+                box-shadow: 0 24px 48px rgba(0, 0, 0, 0.32);
+            }
+            .brand-tag {
+                display: inline-block;
+                background: rgba(16, 185, 129, 0.22);
+                border: 1px solid rgba(110, 231, 183, 0.45);
+                color: #A7F3D0 !important;
+                font-size: 11.5px;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+                text-transform: uppercase;
+                padding: 5px 12px;
+                border-radius: 999px;
+                margin-bottom: 16px;
+            }
+            .brand-heading {
+                font-size: 27px;
+                font-weight: 800;
+                line-height: 1.22;
+                color: #FFFFFF !important;
+                margin: 0 0 12px 0;
+            }
+            .brand-desc {
+                font-size: 13.5px;
+                line-height: 1.6;
+                color: #D1FAE5 !important;
+                margin: 0 0 22px 0;
+            }
+            .brand-features {
+                display: grid;
+                gap: 10px;
+                margin-bottom: 22px;
+            }
+            .brand-feat-item {
+                background: rgba(4, 30, 23, 0.55);
+                border: 1px solid rgba(110, 231, 183, 0.16);
+                border-radius: 12px;
+                padding: 11px 14px;
+                font-size: 12.5px;
+                color: #ECFDF5 !important;
+            }
+            .brand-feat-item strong {
+                color: #6EE7B7 !important;
+            }
+            .brand-footer-meta {
+                border-top: 1px solid rgba(110, 231, 183, 0.2);
+                padding-top: 14px;
+                font-size: 12px;
+                color: #A7F3D0 !important;
+            }
+
+            div[data-testid="stVerticalBlockBorderWrapper"] {
+                background-color: #FFFFFF !important;
+                border-radius: 20px !important;
+                padding: 30px 30px 26px 30px !important;
+                box-shadow: 0 24px 52px rgba(0, 0, 0, 0.36) !important;
+                border: 1px solid #E2E8F0 !important;
+            }
+
+            .login-kicker {
+                font-size: 11.5px !important;
+                font-weight: 800 !important;
+                text-transform: uppercase;
+                letter-spacing: 0.7px;
+                color: #067655 !important;
+                margin-bottom: 4px !important;
+            }
             .judul-login {
-                font-size: 24px !important;
+                font-size: 23px !important;
                 font-weight: 800 !important;
                 color: #0F172A !important;
                 margin: 0 0 4px 0 !important;
             }
             .subjudul-login {
-                font-size: 13.5px !important;
+                font-size: 13px !important;
                 font-weight: 500 !important;
-                color: #334155 !important;
-                margin: 0 0 14px 0 !important;
+                color: #475569 !important;
+                margin: 0 0 16px 0 !important;
             }
             .info-semester-chip {
-                background: #ECFDF5 !important;
-                border: 1px solid #A7F3D0 !important;
+                background: #F0FDF4 !important;
+                border: 1px solid #BBF7D0 !important;
                 color: #065F46 !important;
-                border-radius: 10px !important;
-                padding: 10px 14px !important;
-                font-size: 12.5px !important;
+                border-radius: 12px !important;
+                padding: 11px 14px !important;
+                font-size: 12px !important;
                 font-weight: 600 !important;
-                margin-bottom: 16px !important;
+                margin-bottom: 18px !important;
+                line-height: 1.45;
             }
             .label-field {
-                font-size: 13px !important;
+                font-size: 12.5px !important;
                 font-weight: 700 !important;
-                color: #0F172A !important;
-                margin-bottom: 5px !important;
-            }
-
-            div[data-testid="stVerticalBlockBorderWrapper"] {
-                background-color: #FFFFFF !important;
-                border-radius: 18px !important;
-                padding: 26px 28px !important;
-                box-shadow: 0 20px 45px rgba(0, 0, 0, 0.24) !important;
-                border: 1px solid #E2E8F0 !important;
+                color: #1E293B !important;
+                margin-bottom: 6px !important;
             }
 
             div[data-testid="stForm"] {
@@ -848,56 +942,111 @@ def tampilkan_halaman_login():
             }
 
             div[data-testid="stForm"] input {
-                background-color: #EEF4FF !important;
+                background-color: #F8FAFC !important;
                 color: #0F172A !important;
-                border: 1.5px solid #94A3B8 !important;
-                border-radius: 999px !important;
-                padding: 10px 16px !important;
+                border: 1.5px solid #CBD5E1 !important;
+                border-radius: 10px !important;
+                padding: 11px 14px !important;
                 font-size: 14px !important;
+            }
+            div[data-testid="stForm"] input:focus {
+                border-color: #067655 !important;
+                background-color: #FFFFFF !important;
             }
 
             div[data-testid="stFormSubmitButton"] button {
-                background-color: #15803D !important;
+                background: linear-gradient(135deg, #067655 0%, #055E43 100%) !important;
                 color: #FFFFFF !important;
                 font-weight: 700 !important;
                 font-size: 14.5px !important;
-                border-radius: 999px !important;
-                padding: 10px 20px !important;
+                border-radius: 10px !important;
+                padding: 11px 20px !important;
                 border: none !important;
-                margin-top: 10px !important;
+                margin-top: 12px !important;
+                box-shadow: 0 8px 18px rgba(6, 118, 85, 0.25) !important;
+            }
+            div[data-testid="stFormSubmitButton"] button:hover {
+                background: linear-gradient(135deg, #055E43 0%, #044733 100%) !important;
+            }
+
+            .bantuan-admin-box {
+                margin-top: 14px;
+                background: #F8FAFC !important;
+                border: 1px dashed #CBD5E1 !important;
+                border-radius: 10px !important;
+                padding: 11px 14px !important;
+                font-size: 12px !important;
+                line-height: 1.5 !important;
+                color: #475569 !important;
+            }
+            .bantuan-admin-box strong {
+                color: #0F172A !important;
             }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    _, col_tengah, _ = st.columns([1.1, 1.45, 1.1])
-    with col_tengah:
+    col_kiri, col_kanan = st.columns([1.15, 1.05], gap="large")
+
+    with col_kiri:
+        st.markdown(
+            f"""
+            <div class="brand-hero">
+                <div>
+                    <div class="brand-tag">Enterprise Exam Grading Suite</div>
+                    <h1 class="brand-heading">Sistem Koreksi & Rekap Nilai Akademik</h1>
+                    <p class="brand-desc">
+                        Platform pemeriksaan lembar jawaban cerdas untuk <strong>PONPES AR-RAHMAN DDI GALLA RAYA</strong>
+                        dengan validasi token terkunci per akun, deteksi NISN otomatis, dan ekspor Excel siap arsip.
+                    </p>
+                    <div class="brand-features">
+                        <div class="brand-feat-item">
+                            <strong>🔒 Kunci Akun & Masa Semester:</strong> Token guru 20 digit terkunci pada satu username & berakhir otomatis per semester.
+                        </div>
+                        <div class="brand-feat-item">
+                            <strong>⚡ Akses Administrator 6 Digit:</strong> Token admin 6 digit berlaku permanen tanpa batas waktu semester.
+                        </div>
+                        <div class="brand-feat-item">
+                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun kop madrasah, identitas rombel, poin, dan nilai skala 0–100.
+                        </div>
+                    </div>
+                </div>
+                <div class="brand-footer-meta">
+                    Periode Berjalan: <strong>{ta_now} · {sem_now}</strong> · Batas Semester Guru: <strong>{exp_now}</strong>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col_kanan:
         with st.container(border=True):
-            st.markdown('<div class="judul-login">⚡ Masuk Token 20 Digit Semester</div>', unsafe_allow_html=True)
+            st.markdown('<div class="login-kicker">Autentikasi Token</div>', unsafe_allow_html=True)
+            st.markdown('<div class="judul-login">Masuk ke Workspace</div>', unsafe_allow_html=True)
             st.markdown(
-                '<div class="subjudul-login">PONPES AR-RAHMAN DDI GALLA RAYA · Terkunci per Username & Masa Semester</div>',
+                '<div class="subjudul-login">Gunakan username terdaftar beserta token resmi dari administrator.</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f'<div class="info-semester-chip">Periode Aktif: <b>{ta_now} · {sem_now}</b> · Akhir Semester: <b>{exp_now}</b></div>',
+                f'<div class="info-semester-chip">Semester Aktif: <b>{ta_now} ({sem_now})</b><br>Format Token: <b>6 Digit</b> (Admin · Tanpa Masa Berlaku) · <b>20 Digit</b> (Guru · s.d. {exp_now})</div>',
                 unsafe_allow_html=True,
             )
 
-            with st.form("form_login_token_20_digit"):
-                st.markdown('<div class="label-field">Username Terkunci</div>', unsafe_allow_html=True)
+            with st.form("form_login_token_enterprise"):
+                st.markdown('<div class="label-field">Username</div>', unsafe_allow_html=True)
                 u_in = st.text_input(
-                    "Username Terkunci",
-                    placeholder="Masukkan username yang didaftarkan admin",
+                    "Username",
+                    placeholder="Masukkan username Anda",
                     label_visibility="collapsed",
                 )
-                st.markdown('<div class="label-field" style="margin-top:10px;">Token 20 Digit</div>', unsafe_allow_html=True)
+                st.markdown('<div class="label-field" style="margin-top:12px;">Kode Token (6 Digit Admin / 20 Digit Guru)</div>', unsafe_allow_html=True)
                 t_in = st.text_input(
-                    "Token 20 Digit",
-                    placeholder="Contoh: 10293-84756-19283-74650",
+                    "Kode Token",
+                    placeholder="Contoh: 849201 atau 56473-82910-65748-39201",
                     label_visibility="collapsed",
                 )
-                klik_masuk = st.form_submit_button("↪ Verifikasi & Masuk", use_container_width=True)
+                klik_masuk = st.form_submit_button("✓ Verifikasi & Masuk", use_container_width=True)
 
                 if klik_masuk:
                     ok, u_res, role_res, exp_res, err_msg = verifikasi_dan_kunci_token_login(u_in, t_in)
@@ -910,6 +1059,15 @@ def tampilkan_halaman_login():
                     else:
                         st.error(err_msg)
 
+            st.markdown(
+                """
+                <div class="bantuan-admin-box">
+                    <strong>Butuh Bantuan Akses?</strong> Jika token kedaluwarsa, belum diterima, atau terjadi gangguan/kendala saat verifikasi, silakan <strong>hubungi Admin</strong> untuk penerbitan atau pengecekan token akun Anda.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
 
 if not st.session_state["sudah_login"]:
     tampilkan_halaman_login()
@@ -917,7 +1075,7 @@ if not st.session_state["sudah_login"]:
 
 
 # ==============================================================================
-# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN TOKEN 20 DIGIT)
+# HALAMAN UTAMA DASHBOARD (SETELAH LOGIN TOKEN)
 # ==============================================================================
 st.markdown(
     """
@@ -1228,7 +1386,7 @@ with st.sidebar:
         f"""
         <div class="sidebar-periode">
             <strong>Username Terkunci:</strong> {st.session_state["user_aktif"]} ({st.session_state["role_aktif"]})<br>
-            <strong>Berlaku s.d.:</strong> {st.session_state.get("token_exp_aktif") or akhir_semester_otomatis()}<br>
+            <strong>Masa Berlaku:</strong> {st.session_state.get("token_exp_aktif") or "Tanpa Masa Berlaku"}<br>
             <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
             <strong>Semester:</strong> {semester_aktif}
         </div>
@@ -1302,43 +1460,63 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Panel Admin: Terbitkan Token 20 Digit Terkunci Username & Kelola Masa Semester
+# Panel Admin: Terbitkan Token (Admin 6 digit tanpa exp | Guru 20 digit per semester)
 if st.session_state.get("role_aktif") == "admin":
-    with st.expander("🎟️ Admin: Terbitkan Token 20 Digit Terkunci per Username & Semester", expanded=False):
+    with st.expander("🎟️ Admin: Terbitkan Token (Admin 6 Digit Permanen · Guru 20 Digit Semester)", expanded=False):
         records_tok = muat_tokens_db()
-        if "draft_token_20" not in st.session_state:
-            st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+
+        def _ganti_peran_callback():
+            peran_pil = st.session_state.get("adm_role_select", "guru")
+            st.session_state["draft_token_val"] = buat_token_acak(role=peran_pil)
 
         def _acak_token_callback():
-            st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+            peran_pil = st.session_state.get("adm_role_select", "guru")
+            st.session_state["draft_token_val"] = buat_token_acak(role=peran_pil)
 
         def _terbitkan_token_callback(u_val, tok_val, exp_val, per_val, role_val):
+            exp_kirim = None if role_val == "admin" else exp_val
             ok_t, msg_t, _ = terbitkan_token_terkunci(
                 username_terikat=u_val,
-                berlaku_sampai=exp_val,
+                berlaku_sampai=exp_kirim,
                 periode=per_val,
                 role=role_val,
-                token_kustom_20=tok_val,
+                token_kustom=tok_val,
             )
             if ok_t:
                 st.session_state["token_terbit_msg"] = ("success", msg_t)
-                st.session_state["draft_token_20"] = buat_token_20_digit_acak()
+                st.session_state["draft_token_val"] = buat_token_acak(role=role_val)
             else:
                 st.session_state["token_terbit_msg"] = ("error", msg_t)
 
-        a_col1, a_col2, a_col3, a_col4 = st.columns([1.4, 1.8, 1.3, 1.0])
+        a_col1, a_col2, a_col3, a_col4 = st.columns([1.3, 1.0, 1.8, 1.3])
         with a_col1:
-            u_target = st.text_input("Username Terkunci:", placeholder="Contoh: guru_b_arab")
+            u_target = st.text_input("Username Terkunci:", placeholder="Contoh: guru_fiqih")
         with a_col2:
-            tok_20_in = st.text_input("Token 20 Digit Acak:", key="draft_token_20")
+            role_target = st.selectbox(
+                "Peran:",
+                options=["guru", "admin"],
+                index=0,
+                key="adm_role_select",
+                on_change=_ganti_peran_callback,
+            )
+        if "draft_token_val" not in st.session_state:
+            st.session_state["draft_token_val"] = buat_token_acak(role=role_target)
         with a_col3:
-            exp_semester_in = st.text_input("Berlaku Sampai (YYYY-MM-DD):", value=akhir_semester_otomatis())
+            label_tok_in = "Token Admin (6 Digit):" if role_target == "admin" else "Token Guru (20 Digit Acak):"
+            tok_in = st.text_input(label_tok_in, key="draft_token_val")
         with a_col4:
-            role_target = st.selectbox("Peran:", options=["guru", "admin"], index=0)
+            if role_target == "admin":
+                st.text_input("Masa Berlaku:", value="Tanpa Masa Berlaku", disabled=True)
+                exp_semester_in = None
+            else:
+                exp_semester_in = st.text_input("Berlaku Sampai (YYYY-MM-DD):", value=akhir_semester_otomatis())
 
-        b_col1, b_col2 = st.columns([1.2, 2.2])
+        b_col1, b_col2 = st.columns([1.3, 2.2])
         with b_col1:
-            st.button("🎲 Acak Token 20 Digit Baru", on_click=_acak_token_callback)
+            st.button(
+                "🎲 Acak Token 6 Digit" if role_target == "admin" else "🎲 Acak Token 20 Digit",
+                on_click=_acak_token_callback,
+            )
         with b_col2:
             st.button(
                 "🔒 Terbitkan & Kunci ke Username",
@@ -1346,7 +1524,7 @@ if st.session_state.get("role_aktif") == "admin":
                 on_click=_terbitkan_token_callback,
                 args=(
                     u_target,
-                    tok_20_in,
+                    tok_in,
                     exp_semester_in,
                     f"{tahun_ajaran_aktif} · {semester_aktif}",
                     role_target,
@@ -1362,17 +1540,19 @@ if st.session_state.get("role_aktif") == "admin":
                 st.error(isi_msg)
 
         if records_tok:
-            st.markdown("**Daftar Token 20 Digit Terkunci:**")
+            st.markdown("**Daftar Token Terkunci:**")
             tabel_tok = []
             for r in records_tok:
                 sah, label_st = cek_status_token_record(r)
+                exp_tampil = "Tanpa Masa Berlaku" if r.get("role") == "admin" or not r.get("berlaku_sampai") else r.get("berlaku_sampai")
                 tabel_tok.append({
                     "Username Terkunci": r.get("username_tampil", r.get("username_terikat", "-")),
-                    "Token 20 Digit": r.get("token_preview", "-"),
+                    "Peran": r.get("role", "guru"),
+                    "Token": r.get("token_preview", "-"),
                     "Periode": r.get("periode", "-"),
-                    "Berlaku Sampai": r.get("berlaku_sampai", "-"),
+                    "Masa Berlaku": exp_tampil,
                     "Sudah Diklaim": "Ya" if r.get("sudah_diklaim") else "Belum",
-                    "Status": label_st if not sah else "Aktif",
+                    "Status": label_st if not sah else ("Aktif (Permanen)" if r.get("role") == "admin" else "Aktif"),
                 })
             st.dataframe(pd.DataFrame(tabel_tok), use_container_width=True, hide_index=True)
 
@@ -1381,7 +1561,7 @@ if st.session_state.get("role_aktif") == "admin":
                 options=[r["id"] for r in records_tok],
                 format_func=lambda tid: next(
                     (
-                        f"{x['username_tampil']} — {x['token_preview']} (s.d. {x['berlaku_sampai']})"
+                        f"{x['username_tampil']} ({x.get('role', 'guru')}) — {x['token_preview']}"
                         for x in records_tok
                         if x["id"] == tid
                     ),
@@ -1390,7 +1570,7 @@ if st.session_state.get("role_aktif") == "admin":
             )
             m_col1, m_col2, m_col3 = st.columns([1.4, 1.2, 1.2])
             with m_col1:
-                tgl_perpanjang = st.text_input("Tanggal Berlaku Baru:", value=akhir_semester_otomatis(), key="adm_exp_edit")
+                tgl_perpanjang = st.text_input("Tanggal Berlaku Baru (Guru):", value=akhir_semester_otomatis(), key="adm_exp_edit")
             with m_col2:
                 st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
                 if st.button("📅 Perpanjang Semester"):
@@ -1398,10 +1578,11 @@ if st.session_state.get("role_aktif") == "admin":
                         date.fromisoformat(tgl_perpanjang.strip())
                         for r in records_tok:
                             if r["id"] == pilihan_tok_id:
-                                r["berlaku_sampai"] = tgl_perpanjang.strip()
+                                if r.get("role") != "admin":
+                                    r["berlaku_sampai"] = tgl_perpanjang.strip()
                                 r["aktif"] = True
                         simpan_tokens_db(records_tok)
-                        st.success("Masa berlaku token diperbarui.")
+                        st.success("Masa berlaku / status token diperbarui.")
                         st.rerun()
                     except ValueError:
                         st.error("Format tanggal harus YYYY-MM-DD.")
