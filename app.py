@@ -199,9 +199,6 @@ def hapus_login_tersimpan() -> None:
 
 
 def muat_login_tersimpan() -> tuple[str, str, bool, bool]:
-    """
-    Mengembalikan: (username_tersimpan, token_tersimpan, ingat_aktif, auto_login_aktif)
-    """
     qp_u = str(st.query_params.get("u", "") or "").strip()
     qp_t = str(st.query_params.get("t", "") or "").strip()
     qp_sig = str(st.query_params.get("sig", "") or "").strip()
@@ -229,11 +226,6 @@ def muat_login_tersimpan() -> tuple[str, str, bool, bool]:
 
 
 def _seed_token_awal() -> list[dict]:
-    """
-    Token awal:
-    - admin: 6 digit ("849201"), tanpa masa berlaku (berlaku_sampai = None).
-    - guru: 20 digit ("56473-82910-65748-39201"), berlaku sampai akhir semester berjalan.
-    """
     periode_str = f"{deteksi_periode_otomatis()[0]} · {deteksi_periode_otomatis()[1]}"
     exp_guru = akhir_semester_otomatis()
     tok_admin = "849201"
@@ -370,9 +362,6 @@ def verifikasi_dan_kunci_token_login(
     username_input: str,
     token_input: str,
 ) -> tuple[bool, str, str, str, str]:
-    """
-    Mengembalikan: (sukses, username_tampil, role, label_masa_berlaku, pesan_error)
-    """
     u_in = normalisasi_username(username_input)
     angka_tok = hanya_angka(token_input)
 
@@ -1028,6 +1017,8 @@ if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
 if "auto_login_dicoba" not in st.session_state:
     st.session_state["auto_login_dicoba"] = False
+if "error_wajib_isi" not in st.session_state:
+    st.session_state["error_wajib_isi"] = False
 
 saved_u, saved_t, saved_ingat, saved_auto = muat_login_tersimpan()
 if (
@@ -1065,9 +1056,16 @@ def tampilkan_halaman_login():
             }
 
             [data-testid="stHeader"],
+            [data-testid="stToolbar"],
+            [data-testid="stDecoration"],
+            [data-testid="stStatusWidget"],
+            [data-testid="manage-app-button"],
+            [class*="viewerBadge"],
+            [class*="StatusWidget"],
             #MainMenu,
             section[data-testid="stSidebar"] {
                 display: none !important;
+                visibility: hidden !important;
             }
 
             .block-container {
@@ -1368,160 +1366,212 @@ if not st.session_state["sudah_login"]:
 # ==============================================================================
 # HALAMAN UTAMA DASHBOARD (SETELAH LOGIN TOKEN)
 # ==============================================================================
-st.markdown(
+tingkat_kosong = bool(st.session_state.get("err_tingkat_kosong", False))
+kelas_kosong = bool(st.session_state.get("err_kelas_kosong", False))
+
+css_kedip_tingkat = (
     """
+    .st-key-box_tingkatan div[data-baseweb="select"] > div,
+    .st-key-box_tingkatan input,
+    .st-key-box_tingkatan div[data-baseweb="input"] > div {
+        animation: kedipMerah 0.85s ease-in-out infinite !important;
+        border: 2.5px solid #FF2A2A !important;
+        background-color: #7F1D1D !important;
+    }
+    """
+    if tingkat_kosong
+    else ""
+)
+
+css_kedip_kelas = (
+    """
+    .st-key-box_kelas div[data-baseweb="select"] > div,
+    .st-key-box_kelas input,
+    .st-key-box_kelas div[data-baseweb="input"] > div {
+        animation: kedipMerah 0.85s ease-in-out infinite !important;
+        border: 2.5px solid #FF2A2A !important;
+        background-color: #7F1D1D !important;
+    }
+    """
+    if kelas_kosong
+    else ""
+)
+
+st.markdown(
+    f"""
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
-        html, body, [data-testid="stAppViewContainer"], .stMarkdown {
-            font-family: 'Plus Jakarta Sans', sans-serif !important;
-        }
+        @keyframes kedipMerah {{
+            0%, 100% {{
+                box-shadow: 0 0 0 0 rgba(255, 42, 42, 0.95), inset 0 0 8px rgba(255, 42, 42, 0.45);
+                border-color: #FF2A2A;
+            }}
+            50% {{
+                box-shadow: 0 0 14px 4px rgba(255, 77, 77, 0.35), inset 0 0 2px rgba(255, 42, 42, 0.15);
+                border-color: #FCA5A5;
+            }}
+        }}
 
-        [data-testid="stAppViewContainer"] {
+        {css_kedip_tingkat}
+        {css_kedip_kelas}
+
+        html, body, [data-testid="stAppViewContainer"], .stMarkdown {{
+            font-family: 'Plus Jakarta Sans', sans-serif !important;
+        }}
+
+        [data-testid="stAppViewContainer"] {{
             background-color: #F4F7F6 !important;
             color-scheme: light !important;
-        }
+        }}
 
         [data-testid="stAppViewContainer"] label,
         [data-testid="stAppViewContainer"] .stMarkdown p,
         [data-testid="stAppViewContainer"] .stMarkdown span,
         [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
         [data-testid="stAppViewContainer"] .stProgress p,
-        [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] p {
+        [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] p {{
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             opacity: 1 !important;
-        }
+        }}
 
         [data-testid="stAppViewContainer"] textarea,
-        [data-testid="stAppViewContainer"] input {
+        [data-testid="stAppViewContainer"] input {{
             background-color: #FFFFFF !important;
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             border: 1.5px solid #94A3B8 !important;
             opacity: 1 !important;
-        }
+        }}
         [data-testid="stAppViewContainer"] textarea::placeholder,
-        [data-testid="stAppViewContainer"] input::placeholder {
+        [data-testid="stAppViewContainer"] input::placeholder {{
             color: #475569 !important;
             -webkit-text-fill-color: #475569 !important;
             opacity: 1 !important;
-        }
+        }}
 
-        [data-testid="stAppViewContainer"] [data-testid="stAlert"] {
+        [data-testid="stAppViewContainer"] [data-testid="stAlert"] {{
             background-color: #E6F4EF !important;
             color: #064E3B !important;
             border: 1px solid #6EE7B7 !important;
             border-radius: 10px !important;
-        }
+        }}
         [data-testid="stAppViewContainer"] [data-testid="stAlert"] p,
-        [data-testid="stAppViewContainer"] [data-testid="stAlert"] div {
+        [data-testid="stAppViewContainer"] [data-testid="stAlert"] div {{
             color: #064E3B !important;
             -webkit-text-fill-color: #064E3B !important;
-        }
+        }}
 
-        [data-testid="stAppViewContainer"] [data-testid="stExpander"] {
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] {{
             background-color: #FFFFFF !important;
             border: 1.5px solid #94A3B8 !important;
             border-radius: 10px !important;
-        }
+        }}
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary,
         [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary p,
-        [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary span {
+        [data-testid="stAppViewContainer"] [data-testid="stExpander"] summary span {{
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             font-weight: 700 !important;
             opacity: 1 !important;
-        }
+        }}
 
         [data-testid="stHeader"],
         [data-testid="stToolbar"],
         [data-testid="stDecoration"],
         [data-testid="stStatusWidget"],
         [data-testid="manage-app-button"],
+        [class*="viewerBadge"],
+        [class*="StatusWidget"],
         .viewerBadge_container__r5tak,
         .viewerBadge_link__qRIco,
         .stAppDeployButton,
-        #MainMenu {
+        #MainMenu {{
             display: none !important;
             visibility: hidden !important;
             height: 0px !important;
+            width: 0px !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
             position: fixed !important;
-        }
+            z-index: -9999 !important;
+        }}
 
-        section[data-testid="stSidebar"] {
+        section[data-testid="stSidebar"] {{
             background: linear-gradient(180deg, #0E8A68 0%, #065F46 100%) !important;
             border-right: 1px solid #064E3B;
-        }
+        }}
         section[data-testid="stSidebar"] label,
         section[data-testid="stSidebar"] p,
         section[data-testid="stSidebar"] span,
         section[data-testid="stSidebar"] h1,
         section[data-testid="stSidebar"] h2,
         section[data-testid="stSidebar"] h3,
-        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
+        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
-        }
+        }}
         section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
         section[data-testid="stSidebar"] div[data-baseweb="input"] > div,
         section[data-testid="stSidebar"] input,
-        section[data-testid="stSidebar"] textarea {
+        section[data-testid="stSidebar"] textarea {{
             background-color: #044E3A !important;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
             border: 1.5px solid #6EE7B7 !important;
             border-radius: 8px !important;
-        }
+        }}
         section[data-testid="stSidebar"] div[data-baseweb="select"] span,
-        section[data-testid="stSidebar"] div[data-baseweb="select"] div {
+        section[data-testid="stSidebar"] div[data-baseweb="select"] div {{
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
-        }
-        section[data-testid="stSidebar"] div[data-baseweb="select"] svg {
+        }}
+        section[data-testid="stSidebar"] div[data-baseweb="select"] svg {{
             fill: #FFFFFF !important;
-        }
-        section[data-testid="stSidebar"] button {
+        }}
+        section[data-testid="stSidebar"] button {{
             background-color: #044E3A !important;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
             border: 1.5px solid #6EE7B7 !important;
-        }
-        section[data-testid="stSidebar"] button:hover {
+        }}
+        section[data-testid="stSidebar"] button:hover {{
             background-color: #DC2626 !important;
             border-color: #FCA5A5 !important;
-        }
+        }}
 
-        ul[data-baseweb="menu"] {
+        ul[data-baseweb="menu"] {{
             background-color: #044E3A !important;
             border: 1px solid #6EE7B7 !important;
-        }
-        ul[data-baseweb="menu"] li {
+        }}
+        ul[data-baseweb="menu"] li {{
             color: #FFFFFF !important;
-        }
-        ul[data-baseweb="menu"] li:hover {
+        }}
+        ul[data-baseweb="menu"] li:hover {{
             background-color: #0D8A68 !important;
             color: #FFFFFF !important;
-        }
+        }}
 
-        .sidebar-periode {
+        .sidebar-periode {{
             background: rgba(255, 255, 255, 0.14);
             border: 1px solid rgba(255, 255, 255, 0.28);
             border-radius: 10px;
             padding: 10px 12px;
+            margin-top: 6px;
             margin-bottom: 14px;
             font-size: 12px;
             line-height: 1.55;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
-        }
+        }}
         .sidebar-periode strong,
-        .sidebar-periode br {
+        .sidebar-periode br {{
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
-        }
+        }}
 
-        .topbar-box {
+        .topbar-box {{
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
             border-radius: 12px;
@@ -1533,14 +1583,14 @@ st.markdown(
             align-items: center;
             justify-content: space-between;
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-        }
-        .topbar-brand {
+        }}
+        .topbar-brand {{
             font-weight: 800;
             font-size: 16px;
             color: #067655 !important;
             -webkit-text-fill-color: #067655 !important;
-        }
-        .topbar-badge {
+        }}
+        .topbar-badge {{
             background: #ECFDF5;
             color: #065F46 !important;
             -webkit-text-fill-color: #065F46 !important;
@@ -1549,38 +1599,38 @@ st.markdown(
             border-radius: 999px;
             font-size: 12px;
             font-weight: 700;
-        }
+        }}
 
-        .banner-profil {
+        .banner-profil {{
             background: linear-gradient(120deg, #0D8A68 0%, #05684D 100%);
             color: #FFFFFF;
             border-radius: 14px;
             padding: 20px 24px;
             margin-bottom: 18px;
             box-shadow: 0 6px 16px rgba(6, 118, 85, 0.18);
-        }
-        .banner-top {
+        }}
+        .banner-top {{
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
             gap: 12px;
-        }
-        .banner-title {
+        }}
+        .banner-title {{
             font-size: 21px;
             font-weight: 800;
             margin: 0;
             letter-spacing: 0.3px;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
-        }
-        .banner-sub {
+        }}
+        .banner-sub {{
             font-size: 12.5px;
             color: #D1FAE5 !important;
             -webkit-text-fill-color: #D1FAE5 !important;
             margin: 3px 0 0 0;
-        }
-        .banner-pill {
+        }}
+        .banner-pill {{
             background: #F59E0B;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
@@ -1588,8 +1638,8 @@ st.markdown(
             font-size: 12px;
             padding: 5px 14px;
             border-radius: 999px;
-        }
-        .banner-meta {
+        }}
+        .banner-meta {{
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
             gap: 12px;
@@ -1597,27 +1647,27 @@ st.markdown(
             padding-top: 14px;
             border-top: 1px solid rgba(255, 255, 255, 0.22);
             font-size: 12px;
-        }
-        .banner-meta-label {
+        }}
+        .banner-meta-label {{
             color: #A7F3D0 !important;
             -webkit-text-fill-color: #A7F3D0 !important;
             font-size: 11px;
             display: block;
-        }
-        .banner-meta-val {
+        }}
+        .banner-meta-val {{
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
             font-weight: 700;
             font-size: 13px;
-        }
+        }}
 
-        .kpi-grid {
+        .kpi-grid {{
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
             gap: 14px;
             margin-bottom: 18px;
-        }
-        .kpi-card {
+        }}
+        .kpi-card {{
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
             border-radius: 12px;
@@ -1626,28 +1676,28 @@ st.markdown(
             display: flex;
             justify-content: space-between;
             align-items: center;
-        }
-        .kpi-title {
+        }}
+        .kpi-title {{
             font-size: 12px;
             color: #475569 !important;
             -webkit-text-fill-color: #475569 !important;
             font-weight: 600;
             margin-bottom: 4px;
-        }
-        .kpi-num {
+        }}
+        .kpi-num {{
             font-size: 24px;
             font-weight: 800;
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             line-height: 1.1;
-        }
-        .kpi-hint {
+        }}
+        .kpi-hint {{
             font-size: 11px;
             color: #64748B !important;
             -webkit-text-fill-color: #64748B !important;
             margin-top: 4px;
-        }
-        .kpi-icon {
+        }}
+        .kpi-icon {{
             width: 40px;
             height: 40px;
             border-radius: 10px;
@@ -1659,53 +1709,53 @@ st.markdown(
             justify-content: center;
             font-size: 18px;
             font-weight: 700;
-        }
+        }}
 
-        .section-card {
+        .section-card {{
             background: #FFFFFF;
             padding: 20px;
             border-radius: 12px;
             border: 1px solid #E2E8F0;
             margin-bottom: 18px;
             box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-        }
+        }}
 
-        button[kind="primary"] {
+        button[kind="primary"] {{
             background-color: #067655 !important;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
             font-weight: 700 !important;
             border-radius: 8px !important;
             border: 1px solid #055E43 !important;
-        }
-        button[kind="primary"]:hover {
+        }}
+        button[kind="primary"]:hover {{
             background-color: #055E43 !important;
-        }
+        }}
 
-        button[kind="secondary"] {
+        button[kind="secondary"] {{
             background-color: #FFFFFF !important;
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             font-weight: 700 !important;
             border-radius: 6px !important;
             border: 1px solid #CBD5E1 !important;
-        }
-        button[kind="secondary"]:hover {
+        }}
+        button[kind="secondary"]:hover {{
             background-color: #ECFDF5 !important;
             border-color: #067655 !important;
             color: #067655 !important;
-        }
+        }}
 
-        .nomor-ljk {
+        .nomor-ljk {{
             font-weight: 700;
             font-size: 13px;
             color: #0F172A !important;
             -webkit-text-fill-color: #0F172A !important;
             padding-top: 6px;
             text-align: right;
-        }
+        }}
 
-        .daftar-title {
+        .daftar-title {{
             color: #065F46 !important;
             -webkit-text-fill-color: #065F46 !important;
             font-size: 18px;
@@ -1714,7 +1764,7 @@ st.markdown(
             margin-bottom: 12px;
             border-bottom: 2px solid #E2E8F0;
             padding-bottom: 6px;
-        }
+        }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -1788,6 +1838,7 @@ with st.sidebar:
         kkm_aktif = 0
         ringkasan_kkm = "Tanpa KKM"
 
+    # Kotak info username & semester tepat di bawah pengaturan Tahun & Semester
     st.markdown(
         f"""
         <div class="sidebar-periode">
@@ -1801,30 +1852,37 @@ with st.sidebar:
     )
 
     st.markdown("**Tingkatan:**")
-    tingkatan_pilihan = st.selectbox(
-        "Pilih Tingkatan",
-        options=["MA/SMA", "MTS/SMP", "MI/SD"],
-        index=0,
-        label_visibility="collapsed",
-    )
-
-    daftar_kelas_opsi = OPSI_KELAS_BAWAAN.get(tingkatan_pilihan, []) + ["Input Manual Kelas..."]
-    st.markdown("**Kelas / Sheet:**")
-    kelas_opsi_pilihan = st.selectbox(
-        "Pilih Kelas",
-        options=daftar_kelas_opsi,
-        index=0,
-        label_visibility="collapsed",
-    )
-
-    if kelas_opsi_pilihan == "Input Manual Kelas...":
-        kelas_manual_in = st.text_input(
-            "Ketik Nama Kelas Manual:",
-            placeholder="Contoh: X IPA 1 atau VII Tahfidz",
+    with st.container(key="box_tingkatan"):
+        tingkatan_pilihan = st.selectbox(
+            "Pilih Tingkatan",
+            options=["", "MA/SMA", "MTS/SMP", "MI/SD"],
+            index=0,
+            format_func=lambda x: "-- Pilih Tingkatan --" if x == "" else x,
+            label_visibility="collapsed",
         )
-        kelas_pilihan = (kelas_manual_in or "").strip().upper() or "KELAS MANUAL"
-    else:
-        kelas_pilihan = kelas_opsi_pilihan
+
+    daftar_kelas_opsi = ([""] + OPSI_KELAS_BAWAAN.get(tingkatan_pilihan, []) if tingkatan_pilihan else [""]) + [
+        "Isi Manual Kelas..."
+    ]
+    st.markdown("**Kelas / Sheet:**")
+    with st.container(key="box_kelas"):
+        kelas_opsi_pilihan = st.selectbox(
+            "Pilih atau Isi Kelas",
+            options=daftar_kelas_opsi,
+            index=0,
+            format_func=lambda x: "-- Pilih / Isi Kelas --" if x == "" else x,
+            label_visibility="collapsed",
+        )
+
+        if kelas_opsi_pilihan == "Isi Manual Kelas...":
+            kelas_manual_in = st.text_input(
+                "Ketik Nama Kelas:",
+                value="",
+                placeholder="Ketik nama kelas di sini...",
+            )
+            kelas_pilihan = (kelas_manual_in or "").strip().upper()
+        else:
+            kelas_pilihan = (kelas_opsi_pilihan or "").strip().upper()
 
     st.markdown("**Bentuk Soal:**")
     bentuk_soal = st.selectbox(
@@ -1848,7 +1906,8 @@ with st.sidebar:
         st.markdown("**Model AI:**")
         model_name = st.selectbox(
             "Pilih Model AI",
-            options=["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"],
+            options=["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+            index=0,
             label_visibility="collapsed",
         )
         st.markdown("**Mode Penilaian:**")
@@ -1858,7 +1917,7 @@ with st.sidebar:
             label_visibility="collapsed",
         )
     else:
-        model_name = "gemini-2.5-flash"
+        model_name = "gemini-3.5-flash-lite"
         toleransi_mode = "Manual"
 
     st.markdown("---")
@@ -1874,11 +1933,14 @@ with st.sidebar:
             pass
         st.rerun()
 
+label_tingkat_tampil = tingkatan_pilihan if tingkatan_pilihan else "Belum Diisi"
+label_kelas_tampil = kelas_pilihan if kelas_pilihan else "Belum Diisi"
+
 st.markdown(
     f"""
     <div class="topbar-box">
         <div class="topbar-brand">📝 ASISTEN KOREKSI & REKAP NILAI</div>
-        <div class="topbar-badge">{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif}</div>
+        <div class="topbar-badge">{label_tingkat_tampil} · {label_kelas_tampil} · {tahun_ajaran_aktif}</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -2103,14 +2165,14 @@ st.markdown(
         <div class="banner-top">
             <div>
                 <h1 class="banner-title">{kop_aktif.get("nama_lembaga") or "SISTEM KOREKSI & REKAP NILAI"}</h1>
-                <p class="banner-sub">Tingkatan {tingkatan_pilihan} · Kelas {kelas_pilihan} · Tahun Ajaran {tahun_ajaran_aktif}</p>
+                <p class="banner-sub">Tingkatan {label_tingkat_tampil} · Kelas {label_kelas_tampil} · Tahun Ajaran {tahun_ajaran_aktif}</p>
             </div>
             <div class="banner-pill">{sumber_jawaban}</div>
         </div>
         <div class="banner-meta">
             <div>
                 <span class="banner-meta-label">TINGKATAN / KELAS</span>
-                <span class="banner-meta-val">{tingkatan_pilihan} · {kelas_pilihan}</span>
+                <span class="banner-meta-val">{label_tingkat_tampil} · {label_kelas_tampil}</span>
             </div>
             <div>
                 <span class="banner-meta-label">TAHUN & SEMESTER</span>
@@ -2409,14 +2471,6 @@ if "AI" in sumber_jawaban:
         )
         if file_kunci:
             st.success(f"Kunci aktif: **{file_kunci.name}**")
-            if file_kunci.name.lower().endswith(".pdf"):
-                st.download_button(
-                    label=f"⬇️ Unduh {file_kunci.name}",
-                    data=file_kunci.getvalue(),
-                    file_name=file_kunci.name,
-                    mime="application/pdf",
-                    key="dl_kunci_pdf_clean",
-                )
         kunci_atau_rubrik = st.text_area(
             "Kunci / Rubrik Teks Singkat:",
             placeholder="Ringkasan kunci essay atau catatan guru...",
@@ -2434,15 +2488,6 @@ if "AI" in sumber_jawaban:
         )
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
-            for idx_up, f_up in enumerate(uploaded_files):
-                if f_up.name.lower().endswith(".pdf"):
-                    st.download_button(
-                        label=f"⬇️ Unduh {f_up.name}",
-                        data=f_up.getvalue(),
-                        file_name=f_up.name,
-                        mime="application/pdf",
-                        key=f"dl_siswa_pdf_clean_{idx_up}_{f_up.name}",
-                    )
 
     with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
@@ -2453,14 +2498,6 @@ if "AI" in sumber_jawaban:
                 accept_multiple_files=False,
                 key="uploader_absen",
             )
-            if file_absen is not None and file_absen.name.lower().endswith(".pdf"):
-                st.download_button(
-                    label=f"⬇️ Unduh {file_absen.name}",
-                    data=file_absen.getvalue(),
-                    file_name=file_absen.name,
-                    mime="application/pdf",
-                    key="dl_absen_pdf_clean",
-                )
         with a_col2:
             daftar_absen_input = st.text_area(
                 "Atau tempel daftar nama & NIS/NISN:",
@@ -2710,6 +2747,17 @@ ATURAN PENILAIAN:
         return terfilter
 
     if mulai_periksa_ai:
+        kosong_t = not bool(tingkatan_pilihan)
+        kosong_k = not bool(kelas_pilihan)
+        if kosong_t or kosong_k:
+            st.session_state["err_tingkat_kosong"] = kosong_t
+            st.session_state["err_kelas_kosong"] = kosong_k
+            st.error("Tidak bisa memulai periksa! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah).")
+            st.rerun()
+
+        st.session_state["err_tingkat_kosong"] = False
+        st.session_state["err_kelas_kosong"] = False
+
         active_key = api_key.strip() or muat_api_key_tersimpan()
         if not active_key:
             st.error("Masukkan Gemini API Key terlebih dahulu.")
@@ -2865,6 +2913,17 @@ else:
         simpan_manual = st.button("✅ HITUNG & SIMPAN PENILAIAN MANUAL", type="primary", use_container_width=True)
 
     if simpan_manual:
+        kosong_t = not bool(tingkatan_pilihan)
+        kosong_k = not bool(kelas_pilihan)
+        if kosong_t or kosong_k:
+            st.session_state["err_tingkat_kosong"] = kosong_t
+            st.session_state["err_kelas_kosong"] = kosong_k
+            st.error("Tidak bisa menyimpan! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah).")
+            st.rerun()
+
+        st.session_state["err_tingkat_kosong"] = False
+        st.session_state["err_kelas_kosong"] = False
+
         tot_didapat = sum(x.poin_didapat for x in detail_manual)
         tot_maks = sum(x.poin_maksimal for x in detail_manual)
         nilai_bulat = int(round((tot_didapat / tot_maks) * 100)) if tot_maks > 0 else 0
@@ -2899,7 +2958,7 @@ else:
         st.rerun()
 
 st.markdown('<div class="section-card">', unsafe_allow_html=True)
-st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — {tingkatan_pilihan} · Kelas {kelas_pilihan}</div>', unsafe_allow_html=True)
+st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — {label_tingkat_tampil} · Kelas {label_kelas_tampil}</div>', unsafe_allow_html=True)
 
 with st.expander("➕ Tambah Peserta Manual / Susulan ke Rekap", expanded=False):
     t_col1, t_col2, t_col3, t_col4 = st.columns([1.8, 1.3, 1.1, 1.8])
@@ -3105,11 +3164,14 @@ if hasil_list:
             })
         df_butir_soal = pd.DataFrame(baris_butir)
 
+        kelas_excel_aman = kelas_pilihan or "BELUM_DIISI"
+        tingkat_excel_aman = tingkatan_pilihan or "BELUM_DIISI"
+
         excel_bytes = buat_excel_rapi(
             df_rekap,
-            sheet_title=f"Rekap {kelas_pilihan}",
-            kelas=kelas_pilihan,
-            tingkatan=tingkatan_pilihan,
+            sheet_title=f"Rekap {kelas_excel_aman}",
+            kelas=kelas_excel_aman,
+            tingkatan=tingkat_excel_aman,
             tahun_ajaran=tahun_ajaran_aktif,
             semester=semester_aktif,
             gunakan_kkm=gunakan_kkm,
@@ -3117,7 +3179,7 @@ if hasil_list:
             kop_info=kop_aktif,
             df_butir=df_butir_soal,
         )
-        nama_file_excel = f"Rekap_Nilai_{tingkatan_pilihan.replace('/', '-')}_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx"
+        nama_file_excel = f"Rekap_Nilai_{tingkat_excel_aman.replace('/', '-')}_{kelas_excel_aman.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx"
         act_c1, act_c2 = st.columns([1.6, 1.4])
         with act_c1:
             st.download_button(
@@ -3130,9 +3192,9 @@ if hasil_list:
         with act_c2:
             if st.button("💾 Simpan Rekap Aktif ke Arsip"):
                 tambah_atau_perbarui_arsip_rekap(
-                    judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif} {semester_aktif}",
-                    tingkatan=tingkatan_pilihan,
-                    kelas=kelas_pilihan,
+                    judul_arsip=f"{tingkat_excel_aman} · {kelas_excel_aman} · {tahun_ajaran_aktif} {semester_aktif}",
+                    tingkatan=tingkat_excel_aman,
+                    kelas=kelas_excel_aman,
                     tahun_ajaran=tahun_ajaran_aktif,
                     semester=semester_aktif,
                     gunakan_kkm=gunakan_kkm,
