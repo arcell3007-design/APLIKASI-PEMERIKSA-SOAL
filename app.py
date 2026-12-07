@@ -26,11 +26,12 @@ KEY_FILE = DATA_DIR / ".gemini_api_key.txt"
 TOKENS_DB_FILE = DATA_DIR / ".semester_tokens_20d.json"
 KOP_FILE = DATA_DIR / ".kop_lembaga.json"
 SAVED_LOGIN_FILE = DATA_DIR / ".saved_login_session.json"
+REKAP_ARCHIVE_FILE = DATA_DIR / ".rekap_arsip_tersimpan.json"
 SESSION_SIGN_SECRET = os.getenv("APP_SESSION_SECRET", "arcell-pemeriksa-soal-2026-secret")
 
 
 # ==============================================================================
-# HELPER PERIODE SEMESTER, KOP LEMBAGA, TOKEN & SIMPAN LOGIN
+# HELPER PERIODE SEMESTER, KOP LEMBAGA, TOKEN, SIMPAN LOGIN & ARSIP REKAP
 # ==============================================================================
 def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
@@ -70,6 +71,59 @@ def muat_kop_lembaga() -> dict[str, str]:
 
 def simpan_kop_lembaga(kop_dict: dict[str, str]) -> None:
     KOP_FILE.write_text(json.dumps(kop_dict, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def muat_arsip_rekap() -> list[dict]:
+    if REKAP_ARCHIVE_FILE.exists():
+        try:
+            loaded = json.loads(REKAP_ARCHIVE_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                return loaded
+        except Exception:
+            pass
+    return []
+
+
+def simpan_arsip_rekap(arsip_list: list[dict]) -> None:
+    REKAP_ARCHIVE_FILE.write_text(json.dumps(arsip_list, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def tambah_atau_perbarui_arsip_rekap(
+    judul_arsip: str,
+    tingkatan: str,
+    kelas: str,
+    tahun_ajaran: str,
+    semester: str,
+    gunakan_kkm: bool,
+    kkm: int,
+    jumlah_soal: int,
+    jumlah_pg: int,
+    bobot_per_nomor: dict[int, float],
+    hasil_items: list[dict],
+    pemilik: str,
+) -> dict:
+    arsip_list = muat_arsip_rekap()
+    arsip_id = f"REKAP-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2).upper()}"
+    entry = {
+        "id": arsip_id,
+        "judul": (judul_arsip or "").strip() or f"{tingkatan} · {kelas} · {tahun_ajaran} {semester}",
+        "tingkatan": tingkatan,
+        "kelas": kelas,
+        "tahun_ajaran": tahun_ajaran,
+        "semester": semester,
+        "gunakan_kkm": bool(gunakan_kkm),
+        "kkm": int(kkm),
+        "jumlah_soal": int(jumlah_soal),
+        "jumlah_pg": int(jumlah_pg),
+        "bobot_per_nomor": {str(k): float(v) for k, v in bobot_per_nomor.items()},
+        "hasil_items": hasil_items,
+        "pemilik": pemilik,
+        "jumlah_peserta": sum(1 for x in hasil_items if x.get("data")),
+        "disimpan_pada": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    arsip_list.insert(0, entry)
+    simpan_arsip_rekap(arsip_list)
+    return entry
 
 
 def normalisasi_username(u: str) -> str:
@@ -2697,6 +2751,21 @@ ATURAN PENILAIAN:
 
         progress_bar.progress(1.0, text="Selesai mendeteksi NISN & memeriksa lembar jawaban.")
         st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
+        if any(x.get("data") for x in hasil_batch):
+            tambah_atau_perbarui_arsip_rekap(
+                judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif} {semester_aktif}",
+                tingkatan=tingkatan_pilihan,
+                kelas=kelas_pilihan,
+                tahun_ajaran=tahun_ajaran_aktif,
+                semester=semester_aktif,
+                gunakan_kkm=gunakan_kkm,
+                kkm=kkm_aktif,
+                jumlah_soal=jumlah_soal,
+                jumlah_pg=jumlah_pg,
+                bobot_per_nomor=bobot_per_nomor,
+                hasil_items=hasil_batch,
+                pemilik=st.session_state["user_aktif"],
+            )
         st.rerun()
 
 else:
@@ -2782,9 +2851,24 @@ else:
             total_poin_maksimal=tot_maks,
             nilai_skala_100=float(nilai_bulat),
         )
-        st.session_state["hasil_evaluasi_tersimpan"] = [
+        hasil_man = [
             {"filename": label_lembar_manual.strip() or "Lembar_Manual", "data": eval_obj.model_dump(), "error": None}
         ]
+        st.session_state["hasil_evaluasi_tersimpan"] = hasil_man
+        tambah_atau_perbarui_arsip_rekap(
+            judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {eval_obj.nama_peserta}",
+            tingkatan=tingkatan_pilihan,
+            kelas=kelas_pilihan,
+            tahun_ajaran=tahun_ajaran_aktif,
+            semester=semester_aktif,
+            gunakan_kkm=gunakan_kkm,
+            kkm=kkm_aktif,
+            jumlah_soal=jumlah_soal,
+            jumlah_pg=jumlah_pg,
+            bobot_per_nomor=bobot_per_nomor,
+            hasil_items=hasil_man,
+            pemilik=st.session_state["user_aktif"],
+        )
         st.rerun()
 
 st.markdown('<div class="section-card">', unsafe_allow_html=True)
@@ -3007,14 +3091,149 @@ if hasil_list:
             df_butir=df_butir_soal,
         )
         nama_file_excel = f"Rekap_Nilai_{tingkatan_pilihan.replace('/', '-')}_{kelas_pilihan.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx"
-        st.download_button(
-            label="📥 Unduh Rekapitulasi Excel (.XLSX)",
-            data=excel_bytes,
-            file_name=nama_file_excel,
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-        )
+        act_c1, act_c2 = st.columns([1.6, 1.4])
+        with act_c1:
+            st.download_button(
+                label="📥 Unduh Rekapitulasi Excel (.XLSX)",
+                data=excel_bytes,
+                file_name=nama_file_excel,
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+            )
+        with act_c2:
+            if st.button("💾 Simpan Rekap Aktif ke Arsip"):
+                tambah_atau_perbarui_arsip_rekap(
+                    judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif} {semester_aktif}",
+                    tingkatan=tingkatan_pilihan,
+                    kelas=kelas_pilihan,
+                    tahun_ajaran=tahun_ajaran_aktif,
+                    semester=semester_aktif,
+                    gunakan_kkm=gunakan_kkm,
+                    kkm=kkm_aktif,
+                    jumlah_soal=jumlah_soal,
+                    jumlah_pg=jumlah_pg,
+                    bobot_per_nomor=bobot_per_nomor,
+                    hasil_items=hasil_list,
+                    pemilik=st.session_state["user_aktif"],
+                )
+                st.success("Rekap aktif disimpan ke Arsip Rekapitulasi.")
+                st.rerun()
 else:
-    st.info("Belum ada hasil koreksi yang ditampilkan. Upload lembar jawaban atau gunakan **Tambah Peserta Manual / Susulan** di atas.")
+    st.info("Belum ada hasil koreksi yang ditampilkan. Upload lembar jawaban, gunakan **Tambah Peserta Manual / Susulan**, atau buka **Arsip Rekapitulasi Tersimpan** di bawah.")
+
+st.markdown("---")
+st.markdown("**🗂️ Arsip Rekapitulasi Tersimpan (Dapat Dibuka & Diunduh dari Mana Saja):**")
+arsip_tersimpan = muat_arsip_rekap()
+
+if arsip_tersimpan:
+    tabel_arsip = [
+        {
+            "Waktu Simpan": a.get("disimpan_pada", "-"),
+            "Judul Rekap": a.get("judul", "-"),
+            "Tingkatan": a.get("tingkatan", "-"),
+            "Kelas": a.get("kelas", "-"),
+            "Periode": f"{a.get('tahun_ajaran', '')} · {a.get('semester', '')}",
+            "Jumlah Peserta": a.get("jumlah_peserta", 0),
+        }
+        for a in arsip_tersimpan
+    ]
+    st.dataframe(pd.DataFrame(tabel_arsip), use_container_width=True, hide_index=True)
+
+    ar_c1, ar_c2, ar_c3, ar_c4 = st.columns([2.2, 1.0, 1.1, 1.2])
+    with ar_c1:
+        pilihan_arsip_id = st.selectbox(
+            "Pilih Arsip Rekap:",
+            options=[a["id"] for a in arsip_tersimpan],
+            format_func=lambda aid: next(
+                (f"{x['judul']} ({x['jumlah_peserta']} siswa · {x['disimpan_pada']})" for x in arsip_tersimpan if x["id"] == aid),
+                aid,
+            ),
+        )
+    arsip_terpilih = next((x for x in arsip_tersimpan if x["id"] == pilihan_arsip_id), None)
+
+    with ar_c2:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        if st.button("📂 Buka Arsip", type="primary") and arsip_terpilih:
+            st.session_state["hasil_evaluasi_tersimpan"] = arsip_terpilih.get("hasil_items", [])
+            st.session_state["jumlah_soal_state"] = int(arsip_terpilih.get("jumlah_soal", jumlah_soal))
+            for k_sess in list(st.session_state.keys()):
+                if k_sess.startswith("edit_nama_") or k_sess.startswith("edit_nis_"):
+                    del st.session_state[k_sess]
+            st.rerun()
+
+    with ar_c3:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        if arsip_terpilih and arsip_terpilih.get("hasil_items"):
+            rows_ar = []
+            ar_kkm_aktif = bool(arsip_terpilih.get("gunakan_kkm", True))
+            ar_kkm_val = int(arsip_terpilih.get("kkm", 75))
+            for idx_a, it_a in enumerate(arsip_terpilih.get("hasil_items", []), start=1):
+                da = it_a.get("data")
+                if not da:
+                    continue
+                det_a = da.get("detail_soal", [])
+                td_a = sum(float(x.get("poin_didapat", 0)) for x in det_a)
+                tm_a = sum(float(x.get("poin_maksimal", 0)) for x in det_a)
+                nil_a = int(round((td_a / tm_a) * 100)) if tm_a > 0 else 0
+                bar_a = {
+                    "NO.": idx_a,
+                    "NIS/NISN": bersihkan_nis(da.get("nis_nisn", "-")),
+                    "NAMA PESERTA": str(da.get("nama_peserta", "TIDAK TERCANTUM")).upper(),
+                    "TOTAL POIN": f"{td_a:g}/{tm_a:g}",
+                    "NILAI (0-100)": nil_a,
+                }
+                if ar_kkm_aktif:
+                    bar_a["KETUNTASAN"] = "Tuntas" if nil_a >= ar_kkm_val else "Belum Tuntas"
+                bar_a["RINGKASAN EVALUASI"] = da.get("ringkasan_umum", "")
+                rows_ar.append(bar_a)
+
+            if rows_ar:
+                df_ar_excel = pd.DataFrame(rows_ar)
+                excel_ar_bytes = buat_excel_rapi(
+                    df_ar_excel,
+                    sheet_title=f"Rekap {arsip_terpilih.get('kelas', 'Kelas')}",
+                    kelas=arsip_terpilih.get("kelas", ""),
+                    tingkatan=arsip_terpilih.get("tingkatan", ""),
+                    tahun_ajaran=arsip_terpilih.get("tahun_ajaran", ""),
+                    semester=arsip_terpilih.get("semester", ""),
+                    gunakan_kkm=ar_kkm_aktif,
+                    kkm=ar_kkm_val,
+                    kop_info=kop_aktif,
+                )
+                st.download_button(
+                    label="📥 Unduh Excel",
+                    data=excel_ar_bytes,
+                    file_name=f"Arsip_{arsip_terpilih.get('kelas', 'Rekap').replace(' ', '_')}_{arsip_terpilih.get('id', '')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+
+    with ar_c4:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label="💾 Backup Arsip JSON",
+            data=json.dumps(arsip_tersimpan, indent=2, ensure_ascii=False).encode("utf-8"),
+            file_name=f"arsip_rekap_{date.today().isoformat()}.json",
+            mime="application/json",
+        )
+
+    up_arsip_json = st.file_uploader("♻️ Pulihkan / Gabungkan File Arsip JSON:", type=["json"], key="restore_arsip_json")
+    if up_arsip_json is not None:
+        try:
+            data_ar_in = json.loads(up_arsip_json.getvalue().decode("utf-8"))
+            if isinstance(data_ar_in, list):
+                existing_ids = {x.get("id") for x in arsip_tersimpan}
+                for item_in in data_ar_in:
+                    if isinstance(item_in, dict) and item_in.get("id") not in existing_ids:
+                        arsip_tersimpan.append(item_in)
+                        existing_ids.add(item_in.get("id"))
+                simpan_arsip_rekap(arsip_tersimpan)
+                st.success("Arsip JSON berhasil dipulihkan.")
+                st.rerun()
+            else:
+                st.error("Format file JSON arsip harus berupa daftar (list).")
+        except Exception as err_ar:
+            st.error(f"Gagal memulihkan arsip JSON: {err_ar}")
+else:
+    st.caption("Belum ada arsip rekapitulasi tersimpan. Setiap pemeriksaan atau penyimpanan rekap akan otomatis masuk ke daftar ini.")
 
 st.markdown("</div>", unsafe_allow_html=True)
