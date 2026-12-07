@@ -1017,8 +1017,12 @@ if "absen_ai_resmi" not in st.session_state:
     st.session_state["absen_ai_resmi"] = []
 if "auto_login_dicoba" not in st.session_state:
     st.session_state["auto_login_dicoba"] = False
-if "error_wajib_isi" not in st.session_state:
-    st.session_state["error_wajib_isi"] = False
+if "err_tingkat_kosong" not in st.session_state:
+    st.session_state["err_tingkat_kosong"] = False
+if "err_kelas_kosong" not in st.session_state:
+    st.session_state["err_kelas_kosong"] = False
+if "pesan_validasi_kolom" not in st.session_state:
+    st.session_state["pesan_validasi_kolom"] = ""
 
 saved_u, saved_t, saved_ingat, saved_auto = muat_login_tersimpan()
 if (
@@ -1371,12 +1375,14 @@ kelas_kosong = bool(st.session_state.get("err_kelas_kosong", False))
 
 css_kedip_tingkat = (
     """
-    .st-key-box_tingkatan div[data-baseweb="select"] > div,
-    .st-key-box_tingkatan input,
-    .st-key-box_tingkatan div[data-baseweb="input"] > div {
-        animation: kedipMerah 0.85s ease-in-out infinite !important;
-        border: 2.5px solid #FF2A2A !important;
-        background-color: #7F1D1D !important;
+    section[data-testid="stSidebar"] .st-key-box_tingkatan [data-baseweb="select"] > div,
+    section[data-testid="stSidebar"] .st-key-box_tingkatan [data-baseweb="input"] > div,
+    section[data-testid="stSidebar"] .st-key-box_tingkatan input {
+        animation: kedipMerah 0.8s ease-in-out infinite !important;
+        border: 2.5px solid #FF3B3B !important;
+        background-color: #991B1B !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     """
     if tingkat_kosong
@@ -1385,12 +1391,14 @@ css_kedip_tingkat = (
 
 css_kedip_kelas = (
     """
-    .st-key-box_kelas div[data-baseweb="select"] > div,
-    .st-key-box_kelas input,
-    .st-key-box_kelas div[data-baseweb="input"] > div {
-        animation: kedipMerah 0.85s ease-in-out infinite !important;
-        border: 2.5px solid #FF2A2A !important;
-        background-color: #7F1D1D !important;
+    section[data-testid="stSidebar"] .st-key-box_kelas [data-baseweb="select"] > div,
+    section[data-testid="stSidebar"] .st-key-box_kelas [data-baseweb="input"] > div,
+    section[data-testid="stSidebar"] .st-key-box_kelas input {
+        animation: kedipMerah 0.8s ease-in-out infinite !important;
+        border: 2.5px solid #FF3B3B !important;
+        background-color: #991B1B !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     """
     if kelas_kosong
@@ -1404,12 +1412,14 @@ st.markdown(
 
         @keyframes kedipMerah {{
             0%, 100% {{
-                box-shadow: 0 0 0 0 rgba(255, 42, 42, 0.95), inset 0 0 8px rgba(255, 42, 42, 0.45);
-                border-color: #FF2A2A;
+                box-shadow: 0 0 0 3px rgba(255, 59, 59, 0.95), 0 0 16px rgba(255, 59, 59, 0.85) !important;
+                border-color: #FF3B3B !important;
+                background-color: #991B1B !important;
             }}
             50% {{
-                box-shadow: 0 0 14px 4px rgba(255, 77, 77, 0.35), inset 0 0 2px rgba(255, 42, 42, 0.15);
-                border-color: #FCA5A5;
+                box-shadow: 0 0 0 1px rgba(255, 59, 59, 0.35), 0 0 4px rgba(255, 59, 59, 0.25) !important;
+                border-color: #FCA5A5 !important;
+                background-color: #450A0A !important;
             }}
         }}
 
@@ -1838,7 +1848,6 @@ with st.sidebar:
         kkm_aktif = 0
         ringkasan_kkm = "Tanpa KKM"
 
-    # Kotak info username & semester tepat di bawah pengaturan Tahun & Semester
     st.markdown(
         f"""
         <div class="sidebar-periode">
@@ -1945,6 +1954,9 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+if st.session_state.get("pesan_validasi_kolom"):
+    st.error(st.session_state["pesan_validasi_kolom"])
 
 with st.expander("🏫 Identitas Lembaga / Kop Rekap Excel", expanded=False):
     k_col1, k_col2, k_col3 = st.columns([1.4, 1.4, 1.2])
@@ -2749,14 +2761,15 @@ ATURAN PENILAIAN:
     if mulai_periksa_ai:
         kosong_t = not bool(tingkatan_pilihan)
         kosong_k = not bool(kelas_pilihan)
+        st.session_state["err_tingkat_kosong"] = kosong_t
+        st.session_state["err_kelas_kosong"] = kosong_k
         if kosong_t or kosong_k:
-            st.session_state["err_tingkat_kosong"] = kosong_t
-            st.session_state["err_kelas_kosong"] = kosong_k
-            st.error("Tidak bisa memulai periksa! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah).")
+            st.session_state["pesan_validasi_kolom"] = (
+                "Tidak bisa memulai periksa! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah)."
+            )
             st.rerun()
-
-        st.session_state["err_tingkat_kosong"] = False
-        st.session_state["err_kelas_kosong"] = False
+        else:
+            st.session_state["pesan_validasi_kolom"] = ""
 
         active_key = api_key.strip() or muat_api_key_tersimpan()
         if not active_key:
@@ -2915,14 +2928,15 @@ else:
     if simpan_manual:
         kosong_t = not bool(tingkatan_pilihan)
         kosong_k = not bool(kelas_pilihan)
+        st.session_state["err_tingkat_kosong"] = kosong_t
+        st.session_state["err_kelas_kosong"] = kosong_k
         if kosong_t or kosong_k:
-            st.session_state["err_tingkat_kosong"] = kosong_t
-            st.session_state["err_kelas_kosong"] = kosong_k
-            st.error("Tidak bisa menyimpan! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah).")
+            st.session_state["pesan_validasi_kolom"] = (
+                "Tidak bisa menyimpan! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah)."
+            )
             st.rerun()
-
-        st.session_state["err_tingkat_kosong"] = False
-        st.session_state["err_kelas_kosong"] = False
+        else:
+            st.session_state["pesan_validasi_kolom"] = ""
 
         tot_didapat = sum(x.poin_didapat for x in detail_manual)
         tot_maks = sum(x.poin_maksimal for x in detail_manual)
