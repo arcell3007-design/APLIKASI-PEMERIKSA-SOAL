@@ -1532,6 +1532,11 @@ st.markdown(
             border: 1.5px solid #6EE7B7 !important;
             border-radius: 8px !important;
         }}
+        section[data-testid="stSidebar"] input::placeholder {{
+            color: #A7F3D0 !important;
+            -webkit-text-fill-color: #A7F3D0 !important;
+            opacity: 1 !important;
+        }}
         section[data-testid="stSidebar"] div[data-baseweb="select"] span,
         section[data-testid="stSidebar"] div[data-baseweb="select"] div {{
             color: #FFFFFF !important;
@@ -1783,33 +1788,6 @@ st.markdown(
 ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
 kop_aktif = muat_kop_lembaga()
 
-OPSI_KELAS_BAWAAN: dict[str, list[str]] = {
-    "MA/SMA": [
-        "X ALJAZARI",
-        "X AZZAHRAWI",
-        "XI ALFARABY",
-        "XI ALKHAWARIZMI",
-        "XII IBNU SINA",
-        "XII ALBIRUNI",
-    ],
-    "MTS/SMP": [
-        "VII A",
-        "VII B",
-        "VIII A",
-        "VIII B",
-        "IX A",
-        "IX B",
-    ],
-    "MI/SD": [
-        "KELAS 1",
-        "KELAS 2",
-        "KELAS 3",
-        "KELAS 4",
-        "KELAS 5",
-        "KELAS 6",
-    ],
-}
-
 with st.sidebar:
     st.markdown("### PEMERIKSA SOAL")
 
@@ -1870,28 +1848,15 @@ with st.sidebar:
             label_visibility="collapsed",
         )
 
-    daftar_kelas_opsi = ([""] + OPSI_KELAS_BAWAAN.get(tingkatan_pilihan, []) if tingkatan_pilihan else [""]) + [
-        "Isi Manual Kelas..."
-    ]
     st.markdown("**Kelas / Sheet:**")
     with st.container(key="box_kelas"):
-        kelas_opsi_pilihan = st.selectbox(
-            "Pilih atau Isi Kelas",
-            options=daftar_kelas_opsi,
-            index=0,
-            format_func=lambda x: "-- Pilih / Isi Kelas --" if x == "" else x,
+        kelas_manual_in = st.text_input(
+            "Isi Nama Kelas Manual:",
+            value="",
+            placeholder="Ketik nama kelas di sini...",
             label_visibility="collapsed",
         )
-
-        if kelas_opsi_pilihan == "Isi Manual Kelas...":
-            kelas_manual_in = st.text_input(
-                "Ketik Nama Kelas:",
-                value="",
-                placeholder="Ketik nama kelas di sini...",
-            )
-            kelas_pilihan = (kelas_manual_in or "").strip().upper()
-        else:
-            kelas_pilihan = (kelas_opsi_pilihan or "").strip().upper()
+    kelas_pilihan = (kelas_manual_in or "").strip().upper()
 
     st.markdown("**Bentuk Soal:**")
     bentuk_soal = st.selectbox(
