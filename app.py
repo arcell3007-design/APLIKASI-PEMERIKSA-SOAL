@@ -182,6 +182,24 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     st.session_state[key_hal_aktif] = hal_idx
 
     st.markdown(
+        """
+        <style>
+            div[data-testid="stVerticalBlock"]:has(> div [data-testid="stImage"]) {
+                max-width: 6in;
+                max-height: 6in;
+                overflow-y: auto;
+                overflow-x: auto;
+                border: 1.5px solid #94A3B8;
+                border-radius: 8px;
+                padding: 8px;
+                background: #475569;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
         '<div style="max-width: 6in; border: 1.5px solid #94A3B8; border-radius: 10px; padding: 8px; background: #1E293B;">',
         unsafe_allow_html=True,
     )
@@ -214,33 +232,26 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
 
     with kol_thumb:
         st.markdown(
-        """
-        <style>
-            div[data-testid="stVerticalBlock"]:has(> div [data-testid="stImage"]) {
-                max-width: 6in;
-                max-height: 6in;
-                overflow-y: auto;
-                overflow-x: auto;
-                border: 1.5px solid #94A3B8;
-                border-radius: 8px;
-                padding: 8px;
-                background: #475569;
-            }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+            "<div style='max-height: 6in; overflow-y: auto; background: #334155; padding: 6px; border-radius: 8px;'>",
+            unsafe_allow_html=True,
+        )
+        for idx_t, t_bytes in enumerate(thumbnails):
+            st.image(t_bytes, use_container_width=True)
+            label_t = f"• {idx_t + 1}" if idx_t == hal_idx else f"{idx_t + 1}"
+            if st.button(
+                label_t,
+                key=f"thumb_btn_{judul_file}_{idx_t}",
+                type="primary" if idx_t == hal_idx else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state[key_hal_aktif] = idx_t
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
 
     with kol_utama:
         lebar_px = int(576 * (int(skala_persen) / 100.0))
         lebar_px = max(240, min(lebar_px, 576))
         st.image(halaman_hd[hal_idx], width=lebar_px)
-        st.markdown(
-            "<div style='max-height: 360px; overflow: auto; background: #475569; padding: 8px; border-radius: 8px; text-align: center;'>",
-            unsafe_allow_html=True,
-        )
-        st.image(halaman_hd[hal_idx], width=lebar_px)
-        st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("</div>", unsafe_allow_html=True)
 
