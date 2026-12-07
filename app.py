@@ -130,8 +130,8 @@ def tambah_atau_perbarui_arsip_rekap(
 def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF") -> None:
     st.markdown(
         f"""
-        <div style="font-size: 12px; font-weight: 700; color: #065F46; margin-top: 8px; margin-bottom: 6px;">
-            Pratinjau PDF (Maks 6 inci · Scroll di dalam kotak): {judul_file}
+        <div style="font-size: 13px; font-weight: 700; color: #065F46; margin-top: 10px; margin-bottom: 6px;">
+            📄 Pratinjau PDF Full Lebar (Tinggi Kotak Terkunci ±6 Inci · Scroll di Dalam Kotak): {judul_file}
         </div>
         """,
         unsafe_allow_html=True,
@@ -144,7 +144,7 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
         pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
         for idx_p in range(len(pdf_doc)):
             page = pdf_doc[idx_p]
-            hd_img = page.render(scale=1.4).to_pil()
+            hd_img = page.render(scale=1.35).to_pil()
             buf_h = io.BytesIO()
             hd_img.save(buf_h, format="PNG")
             halaman_hd.append(buf_h.getvalue())
@@ -174,11 +174,11 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     st.session_state[key_hal_aktif] = hal_idx
 
     st.markdown(
-        '<div style="max-width: 6in; border: 1.5px solid #067655; border-radius: 10px; padding: 8px; background: #1E293B;">',
+        '<div style="width: 100%; border: 1.5px solid #067655; border-radius: 10px; padding: 10px; background: #1E293B;">',
         unsafe_allow_html=True,
     )
 
-    col_nav1, col_nav2, col_nav3, col_nav4 = st.columns([0.8, 1.3, 0.8, 1.3])
+    col_nav1, col_nav2, col_nav3, col_nav4 = st.columns([0.7, 1.5, 0.7, 1.3])
     with col_nav1:
         if st.button("◀", key=f"prev_pdf_{judul_file}", disabled=(hal_idx <= 0), use_container_width=True):
             st.session_state[key_hal_aktif] = hal_idx - 1
@@ -209,14 +209,14 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
             label_visibility="collapsed",
         )
 
-    lebar_px = int(540 * (int(skala_persen) / 100.0))
-    lebar_px = max(240, min(lebar_px, 680))
+    tinggi_kotak_px = 540
+    tinggi_img_px = int(tinggi_kotak_px * (int(skala_persen) / 100.0))
     img_b64 = base64.b64encode(halaman_hd[hal_idx]).decode("utf-8")
 
     st.markdown(
         f"""
-        <div style="width: 100%; max-width: 6in; max-height: 6in; overflow: auto; background: #334155; padding: 8px; border-radius: 8px; text-align: center; margin-top: 6px;">
-            <img src="data:image/png;base64,{img_b64}" style="width: {lebar_px}px; max-width: none; height: auto; display: inline-block;" alt="Halaman {hal_idx + 1}"/>
+        <div style="width: 100%; height: {tinggi_kotak_px}px; max-height: 6in; overflow: auto; background: #334155; padding: 10px; border-radius: 8px; text-align: center; margin-top: 8px; box-sizing: border-box;">
+            <img src="data:image/png;base64,{img_b64}" style="height: {tinggi_img_px}px; width: auto; max-width: none; display: inline-block; border-radius: 4px;" alt="Halaman {hal_idx + 1}"/>
         </div>
         """,
         unsafe_allow_html=True,
@@ -2449,6 +2449,8 @@ halaman_per_batch = 1
 target_nama_input = ""
 daftar_absen_input = ""
 file_absen = None
+file_kunci = None
+uploaded_files = None
 
 if "AI" in sumber_jawaban:
     c_mode, c_batch, c_filter = st.columns([2.0, 1.0, 2.2])
@@ -2514,8 +2516,6 @@ if "AI" in sumber_jawaban:
         )
         if file_kunci:
             st.success(f"Kunci aktif: **{file_kunci.name}**")
-            if file_kunci.name.lower().endswith(".pdf"):
-                tampilkan_preview_pdf_6inch(file_kunci.getvalue(), file_kunci.name)
         kunci_atau_rubrik = st.text_area(
             "Kunci / Rubrik Teks Singkat:",
             placeholder="Ringkasan kunci essay atau catatan guru...",
@@ -2533,15 +2533,28 @@ if "AI" in sumber_jawaban:
         )
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
-            pdf_uploads = [f for f in uploaded_files if f.name.lower().endswith(".pdf")]
-            if pdf_uploads:
-                pilihan_pdf_prev = st.selectbox(
-                    "Pilih PDF untuk Pratinjau (~6 inci):",
-                    options=[p.name for p in pdf_uploads],
-                    key="pilih_pdf_preview_6in",
-                )
-                pdf_obj = next((p for p in pdf_uploads if p.name == pilihan_pdf_prev), pdf_uploads[0])
-                tampilkan_preview_pdf_6inch(pdf_obj.getvalue(), pdf_obj.name)
+
+    # Pratinjau PDF diletakkan di lebar penuh agar tidak terjepit di kolom kecil
+    kandidat_pdf_preview: list[tuple[str, bytes]] = []
+    if file_kunci and file_kunci.name.lower().endswith(".pdf"):
+        kandidat_pdf_preview.append((f"Kunci: {file_kunci.name}", file_kunci.getvalue()))
+    if uploaded_files:
+        for f_up in uploaded_files:
+            if f_up.name.lower().endswith(".pdf"):
+                kandidat_pdf_preview.append((f_up.name, f_up.getvalue()))
+
+    if kandidat_pdf_preview:
+        st.markdown("---")
+        if len(kandidat_pdf_preview) > 1:
+            pilihan_pdf_prev = st.selectbox(
+                "Pilih File PDF untuk Pratinjau Full Lebar:",
+                options=[item[0] for item in kandidat_pdf_preview],
+                key="pilih_pdf_preview_full",
+            )
+            label_p, bytes_p = next((x for x in kandidat_pdf_preview if x[0] == pilihan_pdf_prev), kandidat_pdf_preview[0])
+        else:
+            label_p, bytes_p = kandidat_pdf_preview[0]
+        tampilkan_preview_pdf_6inch(bytes_p, label_p)
 
     with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
