@@ -1685,8 +1685,32 @@ st.markdown(
             opacity: 1 !important;
         }}
 
-        [data-testid="stHeader"],
-        [data-testid="stToolbar"],
+        /* Pertahankan header agar tombol buka-tutup sidebar selalu terlihat & bisa diklik */
+        [data-testid="stHeader"] {{
+            background: transparent !important;
+            height: 2.75rem !important;
+        }}
+        [data-testid="stSidebarCollapsedControl"],
+        [data-testid="stExpandSidebarButton"],
+        button[kind="headerNoPadding"] {{
+            display: flex !important;
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 99999 !important;
+            color: #067655 !important;
+            background-color: #FFFFFF !important;
+            border: 1.5px solid #067655 !important;
+            border-radius: 8px !important;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14) !important;
+        }}
+        [data-testid="stSidebarCollapsedControl"] svg,
+        [data-testid="stExpandSidebarButton"] svg,
+        button[kind="headerNoPadding"] svg {{
+            fill: #067655 !important;
+            color: #067655 !important;
+        }}
+
+        /* Sembunyikan hanya badge/toolbar bawaan Cloud tanpa menghilangkan kontrol sidebar */
         [data-testid="stDecoration"],
         [data-testid="stStatusWidget"],
         [data-testid="manage-app-button"],
@@ -1702,8 +1726,6 @@ st.markdown(
             width: 0px !important;
             opacity: 0 !important;
             pointer-events: none !important;
-            position: fixed !important;
-            z-index: -9999 !important;
         }}
 
         section[data-testid="stSidebar"] {{
