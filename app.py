@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import base64
 import difflib
 import hashlib
 import hmac
@@ -124,6 +125,27 @@ def tambah_atau_perbarui_arsip_rekap(
     arsip_list.insert(0, entry)
     simpan_arsip_rekap(arsip_list)
     return entry
+
+
+def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF") -> None:
+    b64_pdf = base64.b64encode(pdf_bytes).decode("utf-8")
+    st.markdown(
+        f"""
+        <div style="margin-top: 8px; margin-bottom: 10px;">
+            <div style="font-size: 12px; font-weight: 700; color: #065F46; margin-bottom: 4px;">
+                Pratinjau PDF (~6 inci): {judul_file}
+            </div>
+            <div style="width: 100%; max-width: 6in; border: 1.5px solid #94A3B8; border-radius: 10px; overflow: hidden; background: #FFFFFF;">
+                <iframe
+                    src="data:application/pdf;base64,{b64_pdf}"
+                    style="width: 100%; max-width: 6in; height: 420px; border: none; display: block;"
+                    title="{judul_file}"
+                ></iframe>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def normalisasi_username(u: str) -> str:
@@ -2407,6 +2429,8 @@ if "AI" in sumber_jawaban:
         )
         if file_kunci:
             st.success(f"Kunci aktif: **{file_kunci.name}**")
+            if file_kunci.name.lower().endswith(".pdf"):
+                tampilkan_preview_pdf_6inch(file_kunci.getvalue(), file_kunci.name)
         kunci_atau_rubrik = st.text_area(
             "Kunci / Rubrik Teks Singkat:",
             placeholder="Ringkasan kunci essay atau catatan guru...",
@@ -2424,6 +2448,15 @@ if "AI" in sumber_jawaban:
         )
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
+            pdf_uploads = [f for f in uploaded_files if f.name.lower().endswith(".pdf")]
+            if pdf_uploads:
+                pilihan_pdf_prev = st.selectbox(
+                    "Pilih PDF untuk Pratinjau (~6 inci):",
+                    options=[p.name for p in pdf_uploads],
+                    key="pilih_pdf_preview_6in",
+                )
+                pdf_obj = next((p for p in pdf_uploads if p.name == pilihan_pdf_prev), pdf_uploads[0])
+                tampilkan_preview_pdf_6inch(pdf_obj.getvalue(), pdf_obj.name)
 
     with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
@@ -2434,6 +2467,8 @@ if "AI" in sumber_jawaban:
                 accept_multiple_files=False,
                 key="uploader_absen",
             )
+            if file_absen is not None and file_absen.name.lower().endswith(".pdf"):
+                tampilkan_preview_pdf_6inch(file_absen.getvalue(), file_absen.name)
         with a_col2:
             daftar_absen_input = st.text_area(
                 "Atau tempel daftar nama & NIS/NISN:",
