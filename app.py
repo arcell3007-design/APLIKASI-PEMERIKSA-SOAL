@@ -131,7 +131,7 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     st.markdown(
         f"""
         <div style="font-size: 13px; font-weight: 700; color: #065F46; margin-top: 10px; margin-bottom: 6px;">
-            📄 Pratinjau PDF Full Lebar (Tinggi Kotak Terkunci ±6 Inci · Scroll di Dalam Kotak): {judul_file}
+            📄 Pratinjau PDF Full Lebar (Scroll di Dalam Kotak): {judul_file}
         </div>
         """,
         unsafe_allow_html=True,
@@ -144,7 +144,7 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
         pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
         for idx_p in range(len(pdf_doc)):
             page = pdf_doc[idx_p]
-            hd_img = page.render(scale=1.35).to_pil()
+            hd_img = page.render(scale=1.5).to_pil()
             buf_h = io.BytesIO()
             hd_img.save(buf_h, format="PNG")
             halaman_hd.append(buf_h.getvalue())
@@ -202,21 +202,20 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     with col_nav4:
         skala_persen = st.selectbox(
             "Zoom",
-            options=[75, 100, 125],
-            index=1,
+            options=[100, 125, 150],
+            index=0,
             format_func=lambda z: f"{z}%",
             key=f"zoom_pdf_{judul_file}",
             label_visibility="collapsed",
         )
 
-    tinggi_kotak_px = 540
-    tinggi_img_px = int(tinggi_kotak_px * (int(skala_persen) / 100.0))
     img_b64 = base64.b64encode(halaman_hd[hal_idx]).decode("utf-8")
+    lebar_css = "100%" if int(skala_persen) == 100 else f"{int(skala_persen)}%"
 
     st.markdown(
         f"""
-        <div style="width: 100%; height: {tinggi_kotak_px}px; max-height: 6in; overflow: auto; background: #334155; padding: 10px; border-radius: 8px; text-align: center; margin-top: 8px; box-sizing: border-box;">
-            <img src="data:image/png;base64,{img_b64}" style="height: {tinggi_img_px}px; width: auto; max-width: none; display: inline-block; border-radius: 4px;" alt="Halaman {hal_idx + 1}"/>
+        <div style="width: 100%; height: 540px; max-height: 6in; overflow: auto; background: #334155; padding: 10px; border-radius: 8px; margin-top: 8px; box-sizing: border-box;">
+            <img src="data:image/png;base64,{img_b64}" style="width: {lebar_css}; max-width: none; height: auto; display: block; border-radius: 4px;" alt="Halaman {hal_idx + 1}"/>
         </div>
         """,
         unsafe_allow_html=True,
@@ -2534,7 +2533,6 @@ if "AI" in sumber_jawaban:
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
 
-    # Pratinjau PDF diletakkan di lebar penuh agar tidak terjepit di kolom kecil
     kandidat_pdf_preview: list[tuple[str, bytes]] = []
     if file_kunci and file_kunci.name.lower().endswith(".pdf"):
         kandidat_pdf_preview.append((f"Kunci: {file_kunci.name}", file_kunci.getvalue()))
