@@ -131,13 +131,12 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     st.markdown(
         f"""
         <div style="font-size: 12px; font-weight: 700; color: #065F46; margin-top: 8px; margin-bottom: 6px;">
-            Pratinjau PDF (~6 inci): {judul_file}
+            Pratinjau PDF (Maks 6 inci · Scroll di dalam kotak): {judul_file}
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    thumbnails: list[bytes] = []
     halaman_hd: list[bytes] = []
     try:
         import pypdfium2 as pdfium  # type: ignore
@@ -145,24 +144,17 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
         pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
         for idx_p in range(len(pdf_doc)):
             page = pdf_doc[idx_p]
-
-            thumb_img = page.render(scale=0.35).to_pil()
-            buf_t = io.BytesIO()
-            thumb_img.save(buf_t, format="PNG")
-            thumbnails.append(buf_t.getvalue())
-
-            hd_img = page.render(scale=1.6).to_pil()
+            hd_img = page.render(scale=1.4).to_pil()
             buf_h = io.BytesIO()
             hd_img.save(buf_h, format="PNG")
             halaman_hd.append(buf_h.getvalue())
     except Exception:
-        thumbnails = []
         halaman_hd = []
 
     if not halaman_hd:
         teks_fallback = ekstrak_teks_pdf(pdf_bytes)
         if teks_fallback:
-            st.text_area("Pratinjau Teks PDF:", value=teks_fallback[:3000], height=240, disabled=True)
+            st.text_area("Pratinjau Teks PDF:", value=teks_fallback[:3000], height=220, disabled=True)
         else:
             st.warning("Pratinjau visual tidak tersedia untuk PDF ini; file tetap diproses saat klik MULAI PERIKSA.")
         st.download_button(
@@ -182,20 +174,27 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
     st.session_state[key_hal_aktif] = hal_idx
 
     st.markdown(
-        '<div style="max-width: 6in; border: 1.5px solid #94A3B8; border-radius: 10px; padding: 8px; background: #1E293B;">',
+        '<div style="max-width: 6in; border: 1.5px solid #067655; border-radius: 10px; padding: 8px; background: #1E293B;">',
         unsafe_allow_html=True,
     )
 
-    col_nav1, col_nav2, col_nav3, col_nav4 = st.columns([1.0, 1.4, 1.0, 1.4])
+    col_nav1, col_nav2, col_nav3, col_nav4 = st.columns([0.8, 1.3, 0.8, 1.3])
     with col_nav1:
         if st.button("◀", key=f"prev_pdf_{judul_file}", disabled=(hal_idx <= 0), use_container_width=True):
             st.session_state[key_hal_aktif] = hal_idx - 1
             st.rerun()
     with col_nav2:
-        st.markdown(
-            f"<div style='text-align:center; color:#FFFFFF; font-size:12px; font-weight:700; padding-top:6px;'>{hal_idx + 1} / {total_hal}</div>",
-            unsafe_allow_html=True,
+        pilih_hal = st.selectbox(
+            "Halaman",
+            options=list(range(total_hal)),
+            index=hal_idx,
+            format_func=lambda i: f"Hal {i + 1} / {total_hal}",
+            key=f"sel_hal_pdf_{judul_file}",
+            label_visibility="collapsed",
         )
+        if pilih_hal != hal_idx:
+            st.session_state[key_hal_aktif] = pilih_hal
+            st.rerun()
     with col_nav3:
         if st.button("▶", key=f"next_pdf_{judul_file}", disabled=(hal_idx >= total_hal - 1), use_container_width=True):
             st.session_state[key_hal_aktif] = hal_idx + 1
@@ -210,38 +209,18 @@ def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF
             label_visibility="collapsed",
         )
 
-    kol_thumb, kol_utama = st.columns([1.1, 3.2], gap="small")
+    lebar_px = int(540 * (int(skala_persen) / 100.0))
+    lebar_px = max(240, min(lebar_px, 680))
+    img_b64 = base64.b64encode(halaman_hd[hal_idx]).decode("utf-8")
 
-    with kol_thumb:
-        st.markdown(
-            "<div style='max-height: 6in; overflow-y: auto; background: #334155; padding: 6px; border-radius: 8px;'>",
-            unsafe_allow_html=True,
-        )
-        for idx_t, t_bytes in enumerate(thumbnails):
-            st.image(t_bytes, use_container_width=True)
-            label_t = f"• {idx_t + 1}" if idx_t == hal_idx else f"{idx_t + 1}"
-            if st.button(
-                label_t,
-                key=f"thumb_btn_{judul_file}_{idx_t}",
-                type="primary" if idx_t == hal_idx else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state[key_hal_aktif] = idx_t
-                st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    with kol_utama:
-        lebar_px = int(576 * (int(skala_persen) / 100.0))
-        lebar_px = max(240, min(lebar_px, 576))
-        img_b64 = base64.b64encode(halaman_hd[hal_idx]).decode("utf-8")
-        st.markdown(
-            f"""
-            <div style="width: 100%; max-width: 6in; max-height: 6in; overflow: auto; background: #475569; padding: 8px; border-radius: 8px; text-align: center;">
-                <img src="data:image/png;base64,{img_b64}" style="width: {lebar_px}px; max-width: 100%; height: auto; display: inline-block;" alt="Halaman {hal_idx + 1}"/>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    st.markdown(
+        f"""
+        <div style="width: 100%; max-width: 6in; max-height: 6in; overflow: auto; background: #334155; padding: 8px; border-radius: 8px; text-align: center; margin-top: 6px;">
+            <img src="data:image/png;base64,{img_b64}" style="width: {lebar_px}px; max-width: none; height: auto; display: inline-block;" alt="Halaman {hal_idx + 1}"/>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     st.markdown("</div>", unsafe_allow_html=True)
 
