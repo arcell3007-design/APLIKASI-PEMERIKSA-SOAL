@@ -1370,6 +1370,142 @@ if not st.session_state["sudah_login"]:
 # ==============================================================================
 # HALAMAN UTAMA DASHBOARD (SETELAH LOGIN TOKEN)
 # ==============================================================================
+ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
+kop_aktif = muat_kop_lembaga()
+
+with st.sidebar:
+    st.markdown("### PEMERIKSA SOAL")
+
+    mode_periode = st.selectbox(
+        "Mode Tahun & Semester:",
+        options=["Otomatis", "Manual"],
+        index=0,
+    )
+
+    if mode_periode == "Manual":
+        tahun_ajaran_aktif = st.selectbox(
+            "Tahun Ajaran:",
+            options=["2025/2026", "2026/2027", "2027/2028", "2028/2029"],
+            index=1 if ta_otomatis == "2026/2027" else 0,
+        )
+        semester_aktif = st.selectbox(
+            "Semester:",
+            options=["1 (Ganjil)", "2 (Genap)"],
+            index=0 if "1" in sem_otomatis else 1,
+        )
+    else:
+        tahun_ajaran_aktif = ta_otomatis
+        semester_aktif = sem_otomatis
+
+    opsi_kkm = st.selectbox(
+        "Penerapan KKM:",
+        options=["Terapkan KKM", "Tidak Terapkan KKM"],
+        index=0,
+    )
+    gunakan_kkm = opsi_kkm == "Terapkan KKM"
+
+    if gunakan_kkm:
+        kkm_aktif = int(st.number_input("KKM Kelulusan:", min_value=1, max_value=100, value=75, step=1))
+        ringkasan_kkm = f"KKM: {kkm_aktif}"
+    else:
+        kkm_aktif = 0
+        ringkasan_kkm = "Tanpa KKM"
+
+    st.markdown(
+        f"""
+        <div class="sidebar-periode">
+            <strong>Username Terkunci:</strong> {st.session_state["user_aktif"]} ({st.session_state["role_aktif"]})<br>
+            <strong>Masa Berlaku:</strong> {st.session_state.get("token_exp_aktif") or "Tanpa Masa Berlaku"}<br>
+            <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
+            <strong>Semester:</strong> {semester_aktif} · <strong>{ringkasan_kkm}</strong>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("**Tingkatan:**")
+    with st.container(key="box_tingkatan"):
+        tingkatan_pilihan = st.selectbox(
+            "Pilih Tingkatan",
+            options=["", "MA/SMA", "MTS/SMP", "MI/SD"],
+            index=0,
+            format_func=lambda x: "-- Pilih Tingkatan --" if x == "" else x,
+            label_visibility="collapsed",
+        )
+
+    st.markdown("**Kelas / Sheet:**")
+    with st.container(key="box_kelas"):
+        kelas_manual_in = st.text_input(
+            "Isi Nama Kelas Manual:",
+            value="",
+            placeholder="Ketik nama kelas di sini...",
+            label_visibility="collapsed",
+        )
+    kelas_pilihan = (kelas_manual_in or "").strip().upper()
+
+    st.markdown("**Bentuk Soal:**")
+    bentuk_soal = st.selectbox(
+        "Bentuk Soal",
+        options=[
+            "Essay Saja",
+            "Pilihan Ganda Saja",
+            "Campuran (Pilihan Ganda + Essay)",
+        ],
+        label_visibility="collapsed",
+    )
+
+    st.markdown("**Sumber Penilaian:**")
+    sumber_jawaban = st.selectbox(
+        "Sumber Jawaban",
+        options=["AI Otomatis + Koreksi Manual", "Manual Penuh (Tanpa AI)"],
+        label_visibility="collapsed",
+    )
+
+    if "AI" in sumber_jawaban:
+        st.markdown("**Model AI:**")
+        model_name = st.selectbox(
+            "Pilih Model AI",
+            options=["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+            index=0,
+            label_visibility="collapsed",
+        )
+        st.markdown("**Mode Penilaian:**")
+        toleransi_mode = st.selectbox(
+            "Mode Penilaian",
+            options=["Toleran (Mendekati Inti & Tulisan Samar)", "Ketat (Tepat Konsep)"],
+            label_visibility="collapsed",
+        )
+    else:
+        model_name = "gemini-3.5-flash-lite"
+        toleransi_mode = "Manual"
+
+    st.markdown("---")
+    if st.button("🚪 Keluar (Logout)", use_container_width=True):
+        st.session_state["sudah_login"] = False
+        st.session_state["user_aktif"] = ""
+        st.session_state["role_aktif"] = "guru"
+        st.session_state["auto_login_dicoba"] = True
+        try:
+            if "auto" in st.query_params:
+                st.query_params["auto"] = "0"
+        except Exception:
+            pass
+        st.rerun()
+
+# Sinkronkan status merah secara langsung begitu Tingkatan / Kelas diisi
+perlu_rerun_status = False
+if bool(tingkatan_pilihan) and st.session_state.get("err_tingkat_kosong", False):
+    st.session_state["err_tingkat_kosong"] = False
+    perlu_rerun_status = True
+if bool(kelas_pilihan) and st.session_state.get("err_kelas_kosong", False):
+    st.session_state["err_kelas_kosong"] = False
+    perlu_rerun_status = True
+if bool(tingkatan_pilihan) and bool(kelas_pilihan) and st.session_state.get("pesan_validasi_kolom"):
+    st.session_state["pesan_validasi_kolom"] = ""
+    perlu_rerun_status = True
+if perlu_rerun_status:
+    st.rerun()
+
 tingkat_kosong = bool(st.session_state.get("err_tingkat_kosong", False))
 kelas_kosong = bool(st.session_state.get("err_kelas_kosong", False))
 
@@ -1784,128 +1920,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-ta_otomatis, sem_otomatis = deteksi_periode_otomatis()
-kop_aktif = muat_kop_lembaga()
-
-with st.sidebar:
-    st.markdown("### PEMERIKSA SOAL")
-
-    mode_periode = st.selectbox(
-        "Mode Tahun & Semester:",
-        options=["Otomatis", "Manual"],
-        index=0,
-    )
-
-    if mode_periode == "Manual":
-        tahun_ajaran_aktif = st.selectbox(
-            "Tahun Ajaran:",
-            options=["2025/2026", "2026/2027", "2027/2028", "2028/2029"],
-            index=1 if ta_otomatis == "2026/2027" else 0,
-        )
-        semester_aktif = st.selectbox(
-            "Semester:",
-            options=["1 (Ganjil)", "2 (Genap)"],
-            index=0 if "1" in sem_otomatis else 1,
-        )
-    else:
-        tahun_ajaran_aktif = ta_otomatis
-        semester_aktif = sem_otomatis
-
-    opsi_kkm = st.selectbox(
-        "Penerapan KKM:",
-        options=["Terapkan KKM", "Tidak Terapkan KKM"],
-        index=0,
-    )
-    gunakan_kkm = opsi_kkm == "Terapkan KKM"
-
-    if gunakan_kkm:
-        kkm_aktif = int(st.number_input("KKM Kelulusan:", min_value=1, max_value=100, value=75, step=1))
-        ringkasan_kkm = f"KKM: {kkm_aktif}"
-    else:
-        kkm_aktif = 0
-        ringkasan_kkm = "Tanpa KKM"
-
-    st.markdown(
-        f"""
-        <div class="sidebar-periode">
-            <strong>Username Terkunci:</strong> {st.session_state["user_aktif"]} ({st.session_state["role_aktif"]})<br>
-            <strong>Masa Berlaku:</strong> {st.session_state.get("token_exp_aktif") or "Tanpa Masa Berlaku"}<br>
-            <strong>Tahun Ajaran:</strong> {tahun_ajaran_aktif}<br>
-            <strong>Semester:</strong> {semester_aktif} · <strong>{ringkasan_kkm}</strong>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.markdown("**Tingkatan:**")
-    with st.container(key="box_tingkatan"):
-        tingkatan_pilihan = st.selectbox(
-            "Pilih Tingkatan",
-            options=["", "MA/SMA", "MTS/SMP", "MI/SD"],
-            index=0,
-            format_func=lambda x: "-- Pilih Tingkatan --" if x == "" else x,
-            label_visibility="collapsed",
-        )
-
-    st.markdown("**Kelas / Sheet:**")
-    with st.container(key="box_kelas"):
-        kelas_manual_in = st.text_input(
-            "Isi Nama Kelas Manual:",
-            value="",
-            placeholder="Ketik nama kelas di sini...",
-            label_visibility="collapsed",
-        )
-    kelas_pilihan = (kelas_manual_in or "").strip().upper()
-
-    st.markdown("**Bentuk Soal:**")
-    bentuk_soal = st.selectbox(
-        "Bentuk Soal",
-        options=[
-            "Essay Saja",
-            "Pilihan Ganda Saja",
-            "Campuran (Pilihan Ganda + Essay)",
-        ],
-        label_visibility="collapsed",
-    )
-
-    st.markdown("**Sumber Penilaian:**")
-    sumber_jawaban = st.selectbox(
-        "Sumber Jawaban",
-        options=["AI Otomatis + Koreksi Manual", "Manual Penuh (Tanpa AI)"],
-        label_visibility="collapsed",
-    )
-
-    if "AI" in sumber_jawaban:
-        st.markdown("**Model AI:**")
-        model_name = st.selectbox(
-            "Pilih Model AI",
-            options=["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
-            index=0,
-            label_visibility="collapsed",
-        )
-        st.markdown("**Mode Penilaian:**")
-        toleransi_mode = st.selectbox(
-            "Mode Penilaian",
-            options=["Toleran (Mendekati Inti & Tulisan Samar)", "Ketat (Tepat Konsep)"],
-            label_visibility="collapsed",
-        )
-    else:
-        model_name = "gemini-3.5-flash-lite"
-        toleransi_mode = "Manual"
-
-    st.markdown("---")
-    if st.button("🚪 Keluar (Logout)", use_container_width=True):
-        st.session_state["sudah_login"] = False
-        st.session_state["user_aktif"] = ""
-        st.session_state["role_aktif"] = "guru"
-        st.session_state["auto_login_dicoba"] = True
-        try:
-            if "auto" in st.query_params:
-                st.query_params["auto"] = "0"
-        except Exception:
-            pass
-        st.rerun()
 
 label_tingkat_tampil = tingkatan_pilihan if tingkatan_pilihan else "Belum Diisi"
 label_kelas_tampil = kelas_pilihan if kelas_pilihan else "Belum Diisi"
