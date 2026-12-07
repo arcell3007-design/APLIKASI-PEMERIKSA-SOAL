@@ -1,5 +1,4 @@
 from datetime import date, datetime
-import base64
 import difflib
 import hashlib
 import hmac
@@ -125,111 +124,6 @@ def tambah_atau_perbarui_arsip_rekap(
     arsip_list.insert(0, entry)
     simpan_arsip_rekap(arsip_list)
     return entry
-
-
-def tampilkan_preview_pdf_6inch(pdf_bytes: bytes, judul_file: str = "Dokumen PDF") -> None:
-    st.markdown(
-        f"""
-        <div style="font-size: 13px; font-weight: 700; color: #065F46; margin-top: 10px; margin-bottom: 6px;">
-            📄 Pratinjau PDF Full Lebar (Scroll di Dalam Kotak): {judul_file}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    halaman_hd: list[bytes] = []
-    try:
-        import pypdfium2 as pdfium  # type: ignore
-
-        pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
-        for idx_p in range(len(pdf_doc)):
-            page = pdf_doc[idx_p]
-            hd_img = page.render(scale=1.5).to_pil()
-            buf_h = io.BytesIO()
-            hd_img.save(buf_h, format="PNG")
-            halaman_hd.append(buf_h.getvalue())
-    except Exception:
-        halaman_hd = []
-
-    if not halaman_hd:
-        teks_fallback = ekstrak_teks_pdf(pdf_bytes)
-        if teks_fallback:
-            st.text_area("Pratinjau Teks PDF:", value=teks_fallback[:3000], height=220, disabled=True)
-        else:
-            st.warning("Pratinjau visual tidak tersedia untuk PDF ini; file tetap diproses saat klik MULAI PERIKSA.")
-        st.download_button(
-            label=f"⬇️ Unduh {judul_file}",
-            data=pdf_bytes,
-            file_name=judul_file,
-            mime="application/pdf",
-            key=f"dl_pdf_fb_{judul_file}",
-        )
-        return
-
-    key_hal_aktif = f"pdf_viewer_hal_{judul_file}"
-    if key_hal_aktif not in st.session_state:
-        st.session_state[key_hal_aktif] = 0
-    total_hal = len(halaman_hd)
-    hal_idx = max(0, min(int(st.session_state[key_hal_aktif]), total_hal - 1))
-    st.session_state[key_hal_aktif] = hal_idx
-
-    st.markdown(
-        '<div style="width: 100%; border: 1.5px solid #067655; border-radius: 10px; padding: 10px; background: #1E293B;">',
-        unsafe_allow_html=True,
-    )
-
-    col_nav1, col_nav2, col_nav3, col_nav4 = st.columns([0.7, 1.5, 0.7, 1.3])
-    with col_nav1:
-        if st.button("◀", key=f"prev_pdf_{judul_file}", disabled=(hal_idx <= 0), use_container_width=True):
-            st.session_state[key_hal_aktif] = hal_idx - 1
-            st.rerun()
-    with col_nav2:
-        pilih_hal = st.selectbox(
-            "Halaman",
-            options=list(range(total_hal)),
-            index=hal_idx,
-            format_func=lambda i: f"Hal {i + 1} / {total_hal}",
-            key=f"sel_hal_pdf_{judul_file}",
-            label_visibility="collapsed",
-        )
-        if pilih_hal != hal_idx:
-            st.session_state[key_hal_aktif] = pilih_hal
-            st.rerun()
-    with col_nav3:
-        if st.button("▶", key=f"next_pdf_{judul_file}", disabled=(hal_idx >= total_hal - 1), use_container_width=True):
-            st.session_state[key_hal_aktif] = hal_idx + 1
-            st.rerun()
-    with col_nav4:
-        skala_persen = st.selectbox(
-            "Zoom",
-            options=[100, 125, 150],
-            index=0,
-            format_func=lambda z: f"{z}%",
-            key=f"zoom_pdf_{judul_file}",
-            label_visibility="collapsed",
-        )
-
-    img_b64 = base64.b64encode(halaman_hd[hal_idx]).decode("utf-8")
-    lebar_css = "100%" if int(skala_persen) == 100 else f"{int(skala_persen)}%"
-
-    st.markdown(
-        f"""
-        <div style="width: 100%; height: 540px; max-height: 6in; overflow: auto; background: #334155; padding: 10px; border-radius: 8px; margin-top: 8px; box-sizing: border-box;">
-            <img src="data:image/png;base64,{img_b64}" style="width: {lebar_css}; max-width: none; height: auto; display: block; border-radius: 4px;" alt="Halaman {hal_idx + 1}"/>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    st.download_button(
-        label=f"⬇️ Unduh {judul_file}",
-        data=pdf_bytes,
-        file_name=judul_file,
-        mime="application/pdf",
-        key=f"dl_pdf_{judul_file}",
-    )
 
 
 def normalisasi_username(u: str) -> str:
@@ -2515,6 +2409,14 @@ if "AI" in sumber_jawaban:
         )
         if file_kunci:
             st.success(f"Kunci aktif: **{file_kunci.name}**")
+            if file_kunci.name.lower().endswith(".pdf"):
+                st.download_button(
+                    label=f"⬇️ Unduh {file_kunci.name}",
+                    data=file_kunci.getvalue(),
+                    file_name=file_kunci.name,
+                    mime="application/pdf",
+                    key="dl_kunci_pdf_clean",
+                )
         kunci_atau_rubrik = st.text_area(
             "Kunci / Rubrik Teks Singkat:",
             placeholder="Ringkasan kunci essay atau catatan guru...",
@@ -2532,27 +2434,15 @@ if "AI" in sumber_jawaban:
         )
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
-
-    kandidat_pdf_preview: list[tuple[str, bytes]] = []
-    if file_kunci and file_kunci.name.lower().endswith(".pdf"):
-        kandidat_pdf_preview.append((f"Kunci: {file_kunci.name}", file_kunci.getvalue()))
-    if uploaded_files:
-        for f_up in uploaded_files:
-            if f_up.name.lower().endswith(".pdf"):
-                kandidat_pdf_preview.append((f_up.name, f_up.getvalue()))
-
-    if kandidat_pdf_preview:
-        st.markdown("---")
-        if len(kandidat_pdf_preview) > 1:
-            pilihan_pdf_prev = st.selectbox(
-                "Pilih File PDF untuk Pratinjau Full Lebar:",
-                options=[item[0] for item in kandidat_pdf_preview],
-                key="pilih_pdf_preview_full",
-            )
-            label_p, bytes_p = next((x for x in kandidat_pdf_preview if x[0] == pilihan_pdf_prev), kandidat_pdf_preview[0])
-        else:
-            label_p, bytes_p = kandidat_pdf_preview[0]
-        tampilkan_preview_pdf_6inch(bytes_p, label_p)
+            for idx_up, f_up in enumerate(uploaded_files):
+                if f_up.name.lower().endswith(".pdf"):
+                    st.download_button(
+                        label=f"⬇️ Unduh {f_up.name}",
+                        data=f_up.getvalue(),
+                        file_name=f_up.name,
+                        mime="application/pdf",
+                        key=f"dl_siswa_pdf_clean_{idx_up}_{f_up.name}",
+                    )
 
     with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
@@ -2564,7 +2454,13 @@ if "AI" in sumber_jawaban:
                 key="uploader_absen",
             )
             if file_absen is not None and file_absen.name.lower().endswith(".pdf"):
-                tampilkan_preview_pdf_6inch(file_absen.getvalue(), file_absen.name)
+                st.download_button(
+                    label=f"⬇️ Unduh {file_absen.name}",
+                    data=file_absen.getvalue(),
+                    file_name=file_absen.name,
+                    mime="application/pdf",
+                    key="dl_absen_pdf_clean",
+                )
         with a_col2:
             daftar_absen_input = st.text_area(
                 "Atau tempel daftar nama & NIS/NISN:",
