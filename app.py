@@ -31,7 +31,7 @@ SESSION_SIGN_SECRET = os.getenv("APP_SESSION_SECRET", "arcell-pemeriksa-soal-202
 
 
 # ==============================================================================
-# HELPER PERIODE SEMESTER, KOP LEMBAGA, TOKEN, SIMPAN LOGIN & ARSIP REKAP
+# HELPER PERIODE SEMESTER, KOP LEMBAGA, PANTUN/MOTIVASI NILAI, TOKEN & ARSIP
 # ==============================================================================
 def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
@@ -51,6 +51,49 @@ def akhir_semester_otomatis(tanggal: datetime | date | None = None) -> str:
     if sekarang.month >= 7:
         return f"{sekarang.year}-12-31"
     return f"{sekarang.year}-06-30"
+
+
+def buat_pantun_dan_motivasi(nilai: float, gunakan_kkm: bool = True, kkm: int = 75) -> tuple[str, str]:
+    """
+    Menghasilkan (kata_motivasi, pantun_nilai) berdasarkan skor 0-100 dan aturan KKM.
+    """
+    n = max(0.0, min(100.0, float(nilai)))
+    ambang_lulus = float(kkm) if gunakan_kkm else 75.0
+
+    if n >= 90:
+        motivasi = "Luar biasa! Pertahankan ketekunan, ketelitian, dan semangat belajarmu."
+        pantun = (
+            "Burung merpati terbang melayang,\n"
+            "Hinggap sebentar di dahan jati;\n"
+            "Nilai gemilang sungguh membanggakan,\n"
+            "Teruslah mengukir prestasi sejati."
+        )
+    elif n >= ambang_lulus:
+        motivasi = "Bagus sekali! Capaian yang mantap, tingkatkan lagi agar makin sempurna."
+        pantun = (
+            "Pergi ke taman memetik melati,\n"
+            "Harum mewangi di pagi hari;\n"
+            "Hasil memuaskan patut disyukuri,\n"
+            "Asah terus ilmu setiap hari."
+        )
+    elif n >= 60:
+        motivasi = "Usaha yang cukup baik! Sedikit lagi mencapai target, yuk pelajari bagian yang masih keliru."
+        pantun = (
+            "Padi menguning di tengah sawah,\n"
+            "Ditiup angin terasa sejuk;\n"
+            "Jangan pernah merasa lelah,\n"
+            "Belajar tekun membawa petunjuk."
+        )
+    else:
+        motivasi = "Jangan berkecil hati! Setiap langkah belajar adalah bekal menuju hasil terbaik."
+        pantun = (
+            "Air mengalir menuju muara,\n"
+            "Membelah batu perlahan-lahan;\n"
+            "Tetap semangat menuntut ilmu,\n"
+            "Esok pasti menuai kemenangan."
+        )
+
+    return motivasi, pantun
 
 
 def muat_kop_lembaga() -> dict[str, str]:
@@ -106,6 +149,7 @@ def buat_excel_dari_arsip(arsip_item: dict, kop_info: dict[str, str]) -> bytes |
         td_a = sum(float(x.get("poin_didapat", 0)) for x in det_a)
         tm_a = sum(float(x.get("poin_maksimal", 0)) for x in det_a)
         nil_a = int(round((td_a / tm_a) * 100)) if tm_a > 0 else 0
+        motiv_a, pantun_a = buat_pantun_dan_motivasi(nil_a, ar_kkm_aktif, ar_kkm_val)
         bar_a = {
             "NO.": idx_a,
             "NIS/NISN": bersihkan_nis(da.get("nis_nisn", "-")),
@@ -115,6 +159,8 @@ def buat_excel_dari_arsip(arsip_item: dict, kop_info: dict[str, str]) -> bytes |
         }
         if ar_kkm_aktif:
             bar_a["KETUNTASAN"] = "Tuntas" if nil_a >= ar_kkm_val else "Belum Tuntas"
+        bar_a["KATA MOTIVASI"] = motiv_a
+        bar_a["PANTUN NILAI"] = pantun_a
         bar_a["RINGKASAN EVALUASI"] = da.get("ringkasan_umum", "")
         rows_ar.append(bar_a)
 
@@ -903,17 +949,26 @@ def buat_excel_rapi(
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 if "NIS/NISN" in col_name:
                     cell.number_format = "@"
+            elif "PANTUN" in col_name or "MOTIVASI" in col_name:
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-            cell.font = Font(name="Calibri", size=11, bold=False, color="0F172A")
+            is_pantun = "PANTUN" in col_name
+            cell.font = Font(
+                name="Calibri",
+                size=10.5 if is_pantun else 11,
+                italic=is_pantun,
+                bold=False,
+                color="065F46" if is_pantun else "0F172A",
+            )
             cell.border = cell_border
 
             line_count = max(1, len(val_str.splitlines()))
             if line_count > max_lines_in_row:
                 max_lines_in_row = line_count
 
-        ws.row_dimensions[idx_data].height = max(22, max_lines_in_row * 18)
+        ws.row_dimensions[idx_data].height = max(24 if max_lines_in_row == 1 else 22, max_lines_in_row * 17 + 4)
 
     stat_start_row = start_table_row + len(df) + 2
     if nilai_vals:
@@ -948,6 +1003,7 @@ def buat_excel_rapi(
 
     for col_idx in range(1, total_kolom + 1):
         col_letter = get_column_letter(col_idx)
+        col_title = headers_upper[col_idx - 1]
         max_len = 0
         for row_idx in range(start_table_row, ws.max_row + 1):
             v = ws.cell(row=row_idx, column=col_idx).value
@@ -955,7 +1011,8 @@ def buat_excel_rapi(
             longest_line = max((len(line) for line in v_str.splitlines()), default=0)
             if longest_line > max_len:
                 max_len = longest_line
-        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 12), 85)
+        batas_lebar = 52 if "PANTUN" in col_title or "MOTIVASI" in col_title else 85
+        ws.column_dimensions[col_letter].width = min(max(max_len + 5, 12), batas_lebar)
 
     ws.freeze_panes = f"A{start_table_row + 1}"
 
@@ -1072,6 +1129,8 @@ if "pesan_validasi_kolom" not in st.session_state:
     st.session_state["pesan_validasi_kolom"] = ""
 if "arsip_halaman" not in st.session_state:
     st.session_state["arsip_halaman"] = 1
+if "kelas_manual_in_val" not in st.session_state:
+    st.session_state["kelas_manual_in_val"] = ""
 
 saved_u, saved_t, saved_ingat, saved_auto = muat_login_tersimpan()
 if (
@@ -1334,7 +1393,7 @@ def tampilkan_halaman_login():
                             <strong>⚡ Koreksi PG & Essay Terstruktur:</strong> Penilaian otomatis dengan bobot poin per nomor serta penyesuaian manual yang fleksibel.
                         </div>
                         <div class="brand-feat-item">
-                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas tingkatan, kelas, statistik kelas, analisis butir, dan nilai skala 0–100.
+                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas tingkatan, kelas, pantun motivasi, statistik kelas, dan nilai skala 0–100.
                         </div>
                     </div>
                 </div>
@@ -1494,15 +1553,40 @@ with st.sidebar:
             label_visibility="collapsed",
         )
 
+    st.markdown("**Sumber Penilaian:**")
+    sumber_jawaban = st.selectbox(
+        "Sumber Jawaban",
+        options=["AI Otomatis + Koreksi Manual", "Manual Penuh (Tanpa AI)"],
+        label_visibility="collapsed",
+    )
+
+    files_siswa_sidebar = st.session_state.get("uploader_siswa")
+    sudah_upload_siswa_sidebar = bool(files_siswa_sidebar and len(files_siswa_sidebar) > 0)
+    wajib_upload_siswa = ("AI" in sumber_jawaban) and (not sudah_upload_siswa_sidebar)
+
     st.markdown("**Kelas / Sheet:**")
     with st.container(key="box_kelas"):
-        kelas_manual_in = st.text_input(
-            "Isi Nama Kelas Manual:",
-            value="",
-            placeholder="Ketik nama kelas di sini...",
-            label_visibility="collapsed",
-        )
-    kelas_pilihan = (kelas_manual_in or "").strip().upper()
+        if wajib_upload_siswa:
+            if st.session_state.get("kelas_manual_in_val", ""):
+                st.session_state["kelas_manual_in_val"] = ""
+            kelas_manual_in = st.text_input(
+                "Isi Nama Kelas Manual:",
+                value="",
+                key="kelas_manual_in_val",
+                placeholder="Upload PDF siswa dulu & wajib diisi...",
+                disabled=True,
+                label_visibility="collapsed",
+            )
+            kelas_pilihan = ""
+            st.caption("⚠️ Belum upload PDF siswa: Kelas kosong & wajib diisi.")
+        else:
+            kelas_manual_in = st.text_input(
+                "Isi Nama Kelas Manual:",
+                key="kelas_manual_in_val",
+                placeholder="Ketik nama kelas di sini...",
+                label_visibility="collapsed",
+            )
+            kelas_pilihan = (kelas_manual_in or "").strip().upper()
 
     st.markdown("**Bentuk Soal:**")
     bentuk_soal = st.selectbox(
@@ -1512,13 +1596,6 @@ with st.sidebar:
             "Pilihan Ganda Saja",
             "Campuran (Pilihan Ganda + Essay)",
         ],
-        label_visibility="collapsed",
-    )
-
-    st.markdown("**Sumber Penilaian:**")
-    sumber_jawaban = st.selectbox(
-        "Sumber Jawaban",
-        options=["AI Otomatis + Koreksi Manual", "Manual Penuh (Tanpa AI)"],
         label_visibility="collapsed",
     )
 
@@ -1559,17 +1636,29 @@ perlu_rerun_status = False
 if bool(tingkatan_pilihan) and st.session_state.get("err_tingkat_kosong", False):
     st.session_state["err_tingkat_kosong"] = False
     perlu_rerun_status = True
-if bool(kelas_pilihan) and st.session_state.get("err_kelas_kosong", False):
+
+if wajib_upload_siswa:
+    if not st.session_state.get("err_kelas_kosong", False):
+        st.session_state["err_kelas_kosong"] = True
+        perlu_rerun_status = True
+elif bool(kelas_pilihan) and st.session_state.get("err_kelas_kosong", False):
     st.session_state["err_kelas_kosong"] = False
     perlu_rerun_status = True
-if bool(tingkatan_pilihan) and bool(kelas_pilihan) and st.session_state.get("pesan_validasi_kolom"):
+
+if (
+    bool(tingkatan_pilihan)
+    and bool(kelas_pilihan)
+    and (not wajib_upload_siswa)
+    and st.session_state.get("pesan_validasi_kolom")
+):
     st.session_state["pesan_validasi_kolom"] = ""
     perlu_rerun_status = True
+
 if perlu_rerun_status:
     st.rerun()
 
 tingkat_kosong = bool(st.session_state.get("err_tingkat_kosong", False))
-kelas_kosong = bool(st.session_state.get("err_kelas_kosong", False))
+kelas_kosong = bool(st.session_state.get("err_kelas_kosong", False)) or wajib_upload_siswa
 
 css_kedip_tingkat = (
     """
@@ -2553,7 +2642,7 @@ if "AI" in sumber_jawaban:
         )
 
     with c_file:
-        st.markdown("**3. Upload Lembar Jawaban Siswa:**")
+        st.markdown("**3. Upload Lembar Jawaban / PDF Siswa (Wajib):**")
         uploaded_files = st.file_uploader(
             "Upload lembar jawaban (DOCX, PDF, JPG, PNG, WEBP)",
             type=["docx", "pdf", "jpg", "jpeg", "png", "webp"],
@@ -2563,6 +2652,8 @@ if "AI" in sumber_jawaban:
         )
         if uploaded_files:
             st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi & mengisi NISN otomatis.")
+        else:
+            st.warning("⚠️ Belum ada PDF/file lembar jawaban siswa diunggah. Kolom **Kelas** otomatis kosong & wajib diisi setelah file diunggah.")
 
     with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
         a_col1, a_col2 = st.columns([1.4, 1.6])
@@ -2822,13 +2913,21 @@ ATURAN PENILAIAN:
         return terfilter
 
     if mulai_periksa_ai:
+        belum_upload_siswa = not bool(uploaded_files)
         kosong_t = not bool(tingkatan_pilihan)
-        kosong_k = not bool(kelas_pilihan)
+        kosong_k = (not bool(kelas_pilihan)) or belum_upload_siswa
         st.session_state["err_tingkat_kosong"] = kosong_t
         st.session_state["err_kelas_kosong"] = kosong_k
-        if kosong_t or kosong_k:
+        if belum_upload_siswa or kosong_t or kosong_k:
+            masalah = []
+            if belum_upload_siswa:
+                masalah.append("**PDF / file lembar jawaban siswa** belum diunggah (wajib diunggah)")
+            if kosong_t:
+                masalah.append("**Tingkatan** belum dipilih")
+            if kosong_k:
+                masalah.append("**Kelas / Sheet** kosong & wajib diisi")
             st.session_state["pesan_validasi_kolom"] = (
-                "Tidak bisa memulai periksa! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah)."
+                "Tidak bisa memulai periksa! " + " · ".join(masalah) + " (kolom yang bermasalah berkedip merah)."
             )
             st.rerun()
         else:
@@ -2837,9 +2936,6 @@ ATURAN PENILAIAN:
         active_key = api_key.strip() or muat_api_key_tersimpan()
         if not active_key:
             st.error("Masukkan Gemini API Key terlebih dahulu.")
-            st.stop()
-        if not uploaded_files:
-            st.warning("Silakan upload minimal 1 file lembar jawaban terlebih dahulu.")
             st.stop()
 
         client = genai.Client(api_key=active_key)
@@ -3196,6 +3292,10 @@ if hasil_list:
             nilai_bulat = int(round((tot_d / tot_m) * 100)) if tot_m > 0 else 0
             nis_bersih_final = bersihkan_nis(nis_edit)
             _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
+            motiv_siswa, pantun_siswa = buat_pantun_dan_motivasi(nilai_bulat, gunakan_kkm, kkm_aktif)
+
+            st.caption(f"💬 **Kata Motivasi:** {motiv_siswa}")
+            st.caption("🪶 **Pantun Nilai:** " + pantun_siswa.replace("\n", " / "))
 
             baris_rekap = {
                 "_idx_absen": idx_absen,
@@ -3206,6 +3306,8 @@ if hasil_list:
             }
             if gunakan_kkm:
                 baris_rekap["Ketuntasan"] = "Tuntas" if nilai_bulat >= kkm_aktif else "Belum Tuntas"
+            baris_rekap["Kata Motivasi"] = motiv_siswa
+            baris_rekap["Pantun Nilai"] = pantun_siswa
             baris_rekap["Status Baca"] = "Perlu Cek Tulisan Samar" if ada_samar else "Jelas"
             baris_rekap["Ringkasan Evaluasi"] = d.get("ringkasan_umum", "")
             rekap_rows.append(baris_rekap)
