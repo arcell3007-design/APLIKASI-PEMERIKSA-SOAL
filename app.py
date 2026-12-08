@@ -3651,11 +3651,27 @@ with st.container(border=True):
 
             for pos_r, (idx_asli, a) in enumerate(halaman_items):
                 ar_id = a.get("id", f"arsip_{idx_asli}")
-                row_key = "arsip_row_even" if pos_r % 2 == 0 else "arsip_row_odd"
+                unique_row_key = f"arsip_row_{ar_id}_{idx_asli}"
+                bg_row = "#FFFFFF" if pos_r % 2 == 0 else "#ECFDF5"
                 periode_str = f"{a.get('tahun_ajaran', '')} {a.get('semester', '')}".strip()
 
-                with st.container(key=row_key):
+                st.markdown(
+                    f"""
+                    <style>
+                        .st-key-{unique_row_key} > div {{
+                            background-color: {bg_row} !important;
+                            border-radius: 6px !important;
+                            padding: 4px 8px !important;
+                            margin-bottom: 3px !important;
+                        }}
+                    </style>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+                with st.container(key=unique_row_key):
                     c1, c2, c3, c4, c5, c6, c7 = st.columns([1.45, 2.55, 0.95, 1.05, 1.45, 0.95, 1.45])
+                    ...
                     with c1:
                         st.markdown(f"<div class='arsip-cell-txt'>{a.get('disimpan_pada', '-')}</div>", unsafe_allow_html=True)
                     with c2:
