@@ -1433,6 +1433,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+for i in range(1, 61):
+    st.session_state.setdefault(f"poin_soal_{i}", 20.0)
+
+jml_soal_ringkas = int(st.session_state.get("jumlah_soal_state", 5))
+bobot_ringkas = sum(float(st.session_state[f"poin_soal_{i}"]) for i in range(1, jml_soal_ringkas + 1))
+
 label_tingkat = tingkatan_pilihan or "Belum Diisi"
 label_kelas = kelas_pilihan or "Belum Diisi"
 
@@ -1585,14 +1591,6 @@ if st.session_state.get("role_aktif") == "admin":
                 simpan_json_aman(TOKENS_DB_FILE, records_tok)
                 st.rerun()
 
-jumlah_soal = int(st.number_input("Total Soal:", min_value=1, max_value=60, value=int(st.session_state["jumlah_soal_state"]), step=1))
-st.session_state["jumlah_soal_state"] = jumlah_soal
-
-for i in range(1, 61):
-    st.session_state.setdefault(f"poin_soal_{i}", 20.0)
-
-total_bobot_diatur = sum(float(st.session_state[f"poin_soal_{i}"]) for i in range(1, jumlah_soal + 1))
-
 hasil_tersimpan_awal = st.session_state.get("hasil_evaluasi_tersimpan", [])
 jumlah_peserta_terperiksa = sum(1 for item in hasil_tersimpan_awal if item.get("data"))
 nilai_list_awal = []
@@ -1619,12 +1617,12 @@ st.markdown(
             <div><span class="banner-meta-label">TINGKATAN / KELAS</span><span class="banner-meta-val">{label_tingkat} · {label_kelas}</span></div>
             <div><span class="banner-meta-label">TAHUN & SEMESTER</span><span class="banner-meta-val">{tahun_ajaran_aktif} · {semester_aktif}</span></div>
             <div><span class="banner-meta-label">ATURAN KELULUSAN</span><span class="banner-meta-val">{ringkasan_kkm}</span></div>
-            <div><span class="banner-meta-label">TOTAL BOBOT MAKSIMAL</span><span class="banner-meta-val">{total_bobot_diatur:g} Poin</span></div>
+            <div><span class="banner-meta-label">TOTAL BOBOT MAKSIMAL</span><span class="banner-meta-val">{bobot_ringkas:g} Poin</span></div>
         </div>
     </div>
     <div class="kpi-grid">
-        <div class="kpi-card"><div><div class="kpi-title">Total Soal</div><div class="kpi-num">{jumlah_soal}</div><div class="kpi-hint">Nomor 1 s.d. {jumlah_soal}</div></div><div class="kpi-icon">#</div></div>
-        <div class="kpi-card"><div><div class="kpi-title">Total Poin Maksimal</div><div class="kpi-num">{total_bobot_diatur:g}</div><div class="kpi-hint">Skala 0 - 100</div></div><div class="kpi-icon">∑</div></div>
+        <div class="kpi-card"><div><div class="kpi-title">Total Soal</div><div class="kpi-num">{jml_soal_ringkas}</div><div class="kpi-hint">Nomor 1 s.d. {jml_soal_ringkas}</div></div><div class="kpi-icon">#</div></div>
+        <div class="kpi-card"><div><div class="kpi-title">Total Poin Maksimal</div><div class="kpi-num">{bobot_ringkas:g}</div><div class="kpi-hint">Skala 0 - 100</div></div><div class="kpi-icon">∑</div></div>
         <div class="kpi-card"><div><div class="kpi-title">Peserta Terperiksa</div><div class="kpi-num">{jumlah_peserta_terperiksa}</div><div class="kpi-hint">Siap ekspor .xlsx</div></div><div class="kpi-icon">✓</div></div>
         <div class="kpi-card"><div><div class="kpi-title">Rata-Rata Nilai</div><div class="kpi-num">{rata_rata_nilai}</div><div class="kpi-hint">Hasil aktif</div></div><div class="kpi-icon">★</div></div>
     </div>
@@ -1637,6 +1635,18 @@ st.markdown(
 # KONFIGURASI SOAL, KUNCI PG & BOBOT
 # ==============================================================================
 st.markdown('<div class="section-card"><div class="daftar-title">⚙️ Konfigurasi Soal, Kunci PG & Bobot Poin</div>', unsafe_allow_html=True)
+
+c_tot, _ = st.columns([1.4, 3.6])
+jumlah_soal = int(
+    c_tot.number_input(
+        "Total Soal:",
+        min_value=1,
+        max_value=60,
+        value=int(st.session_state["jumlah_soal_state"]),
+        step=1,
+    )
+)
+st.session_state["jumlah_soal_state"] = jumlah_soal
 
 jumlah_pg = 0
 opsi_huruf = ["A", "B", "C", "D"]
@@ -1803,8 +1813,9 @@ if "AI" in sumber_jawaban:
     mulai_periksa_ai = btn_mid.button("🚀 MULAI PERIKSA LEMBAR JAWABAN", type="primary", use_container_width=True)
 
     def _panggil_gemini(client: genai.Client, contents: list, schema_cls, temp: float = 0.85):
-        jeda = 2
-        for coba in range(1, 4):
+        jeda = 2.0
+        maks_coba = 5
+        for coba in range(1, maks_coba + 1):
             try:
                 resp = client.models.generate_content(
                     model=model_name,
@@ -1813,9 +1824,14 @@ if "AI" in sumber_jawaban:
                 )
                 return resp.parsed if resp.parsed is not None else schema_cls.model_validate(json.loads(resp.text))
             except Exception as err:
-                if ("429" in str(err) or "503" in str(err) or "UNAVAILABLE" in str(err)) and coba < 3:
-                    time.sleep(jeda)
-                    jeda *= 2
+                teks_err = str(err).lower()
+                bisa_diulang = any(
+                    k in teks_err
+                    for k in ("429", "503", "500", "502", "504", "unavailable", "overloaded", "high demand", "resource_exhausted")
+                )
+                if bisa_diulang and coba < maks_coba:
+                    time.sleep(jeda + random.uniform(0.2, 0.8))
+                    jeda = min(jeda * 1.8, 16.0)
                     continue
                 raise
 
@@ -2011,7 +2027,7 @@ Aturan:
                 hasil_batch.append({"filename": lbl_item, "data": None, "error": str(exc)})
 
             if idx_t < len(tugas):
-                time.sleep(0.8)
+                time.sleep(1.5)
 
         prog.progress(1.0, text="Selesai memeriksa.")
         st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
