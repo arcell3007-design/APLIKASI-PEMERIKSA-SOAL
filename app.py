@@ -2270,4 +2270,1469 @@ if st.session_state.get("role_aktif") == "admin":
             )
             if ok_t:
                 st.session_state["token_terbit_msg"] = ("success", msg_t)
-                st.session_state["draft_token_val"] = buat_token_acak(role=role_
+                st.session_state["draft_token_val"] = buat_token_acak(role=role_val)
+            else:
+                st.session_state["token_terbit_msg"] = ("error", msg_t)
+
+        a_col1, a_col2, a_col3, a_col4 = st.columns([1.3, 1.0, 1.8, 1.3])
+        with a_col1:
+            u_target = st.text_input("Username Terkunci:", placeholder="Contoh: guru_fiqih")
+        with a_col2:
+            role_target = st.selectbox(
+                "Peran:",
+                options=["guru", "admin"],
+                index=0,
+                key="adm_role_select",
+                on_change=_ganti_peran_callback,
+            )
+        if "draft_token_val" not in st.session_state:
+            st.session_state["draft_token_val"] = buat_token_acak(role=role_target)
+        with a_col3:
+            label_tok_in = "Token Admin (6 Digit):" if role_target == "admin" else "Token Guru (20 Digit Acak):"
+            tok_in = st.text_input(label_tok_in, key="draft_token_val")
+        with a_col4:
+            if role_target == "admin":
+                st.text_input("Masa Berlaku:", value="Tanpa Masa Berlaku", disabled=True)
+                exp_semester_in = None
+            else:
+                exp_semester_in = st.text_input("Berlaku Sampai (YYYY-MM-DD):", value=akhir_semester_otomatis())
+
+        b_col1, b_col2, b_col3 = st.columns([1.2, 1.6, 1.4])
+        with b_col1:
+            st.button(
+                "🎲 Acak Token 6 Digit" if role_target == "admin" else "🎲 Acak Token 20 Digit",
+                on_click=_acak_token_callback,
+            )
+        with b_col2:
+            st.button(
+                "🔒 Terbitkan & Kunci ke Username",
+                type="primary",
+                on_click=_terbitkan_token_callback,
+                args=(
+                    u_target,
+                    tok_in,
+                    exp_semester_in,
+                    f"{tahun_ajaran_aktif} · {semester_aktif}",
+                    role_target,
+                ),
+            )
+        with b_col3:
+            st.download_button(
+                label="💾 Backup JSON Token",
+                data=json.dumps(records_tok, indent=2, ensure_ascii=False).encode("utf-8"),
+                file_name=f"backup_token_{date.today().isoformat()}.json",
+                mime="application/json",
+            )
+
+        up_backup_json = st.file_uploader("♻️ Restore Token dari File Backup JSON:", type=["json"], key="restore_tok_json")
+        if up_backup_json is not None:
+            try:
+                data_restore = json.loads(up_backup_json.getvalue().decode("utf-8"))
+                if isinstance(data_restore, list):
+                    simpan_tokens_db(data_restore)
+                    st.success(f"Berhasil me-restore {len(data_restore)} data token.")
+                    st.rerun()
+                else:
+                    st.error("Format file JSON harus berupa daftar (list) token.")
+            except Exception as err_r:
+                st.error(f"Gagal membaca file backup: {err_r}")
+
+        status_terbit = st.session_state.pop("token_terbit_msg", None)
+        if status_terbit:
+            jenis_msg, isi_msg = status_terbit
+            if jenis_msg == "success":
+                st.success(isi_msg)
+            else:
+                st.error(isi_msg)
+
+        if records_tok:
+            st.markdown("**Daftar Token Terkunci:**")
+            filter_status_tok = st.selectbox(
+                "Filter Status Token:",
+                options=["Semua", "Aktif", "Kedaluwarsa / Nonaktif", "Sudah Diklaim", "Belum Diklaim"],
+                index=0,
+            )
+            tabel_tok = []
+            for r in records_tok:
+                sah, label_st = cek_status_token_record(r)
+                status_tampil = label_st if not sah else ("Aktif (Permanen)" if r.get("role") == "admin" else "Aktif")
+                sudah_klaim = bool(r.get("sudah_diklaim"))
+
+                if filter_status_tok == "Aktif" and not sah:
+                    continue
+                if filter_status_tok == "Kedaluwarsa / Nonaktif" and sah:
+                    continue
+                if filter_status_tok == "Sudah Diklaim" and not sudah_klaim:
+                    continue
+                if filter_status_tok == "Belum Diklaim" and sudah_klaim:
+                    continue
+
+                exp_tampil = "Tanpa Masa Berlaku" if r.get("role") == "admin" or not r.get("berlaku_sampai") else r.get("berlaku_sampai")
+                tabel_tok.append({
+                    "Username Terkunci": r.get("username_tampil", r.get("username_terikat", "-")),
+                    "Peran": r.get("role", "guru"),
+                    "Token": r.get("token_preview", "-"),
+                    "Periode": r.get("periode", "-"),
+                    "Masa Berlaku": exp_tampil,
+                    "Sudah Diklaim": "Ya" if sudah_klaim else "Belum",
+                    "Status": status_tampil,
+                })
+            st.dataframe(pd.DataFrame(tabel_tok), use_container_width=True, hide_index=True)
+
+            pilihan_tok_id = st.selectbox(
+                "Pilih Token untuk Diperpanjang / Diubah Status (Khusus Admin):",
+                options=[r["id"] for r in records_tok],
+                format_func=lambda tid: next(
+                    (
+                        f"{x['username_tampil']} ({x.get('role', 'guru')}) — {x['token_preview']}"
+                        for x in records_tok
+                        if x["id"] == tid
+                    ),
+                    tid,
+                ),
+            )
+            m_col1, m_col2, m_col3 = st.columns([1.4, 1.2, 1.2])
+            with m_col1:
+                tgl_perpanjang = st.text_input("Tanggal Berlaku Baru (Guru):", value=akhir_semester_otomatis(), key="adm_exp_edit")
+            with m_col2:
+                st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+                if st.button("📅 Perpanjang Semester"):
+                    try:
+                        date.fromisoformat(tgl_perpanjang.strip())
+                        for r in records_tok:
+                            if r["id"] == pilihan_tok_id:
+                                if r.get("role") != "admin":
+                                    r["berlaku_sampai"] = tgl_perpanjang.strip()
+                                r["aktif"] = True
+                        simpan_tokens_db(records_tok)
+                        st.success("Masa berlaku / status token diperbarui.")
+                        st.rerun()
+                    except ValueError:
+                        st.error("Format tanggal harus YYYY-MM-DD.")
+            with m_col3:
+                st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+                if st.button("⛔ Cabut / Aktifkan"):
+                    for r in records_tok:
+                        if r["id"] == pilihan_tok_id:
+                            r["aktif"] = not bool(r.get("aktif", True))
+                    simpan_tokens_db(records_tok)
+                    st.rerun()
+
+if "jumlah_soal_state" not in st.session_state:
+    st.session_state["jumlah_soal_state"] = 5
+
+jumlah_soal = int(st.session_state["jumlah_soal_state"])
+for i in range(1, 61):
+    if f"poin_soal_{i}" not in st.session_state:
+        st.session_state[f"poin_soal_{i}"] = 20.0
+
+total_bobot_diatur = sum(float(st.session_state[f"poin_soal_{i}"]) for i in range(1, jumlah_soal + 1))
+
+hasil_tersimpan_awal = st.session_state.get("hasil_evaluasi_tersimpan", [])
+jumlah_peserta_terperiksa = sum(1 for item in hasil_tersimpan_awal if item.get("data"))
+nilai_list_awal = []
+for item in hasil_tersimpan_awal:
+    d_item = item.get("data")
+    if d_item:
+        det = d_item.get("detail_soal", [])
+        td = sum(float(x.get("poin_didapat", 0)) for x in det)
+        tm = sum(float(x.get("poin_maksimal", 0)) for x in det)
+        nilai_list_awal.append(round((td / tm) * 100) if tm > 0 else 0)
+rata_rata_nilai = f"{sum(nilai_list_awal) / len(nilai_list_awal):.1f}" if nilai_list_awal else "-"
+
+st.markdown(
+    f"""
+    <div class="banner-profil">
+        <div class="banner-top">
+            <div>
+                <h1 class="banner-title">{kop_aktif.get("nama_lembaga") or "SISTEM KOREKSI & REKAP NILAI"}</h1>
+                <p class="banner-sub">Tingkatan {label_tingkat_tampil} · Kelas {label_kelas_tampil} · Tahun Ajaran {tahun_ajaran_aktif}</p>
+            </div>
+            <div class="banner-pill">{sumber_jawaban}</div>
+        </div>
+        <div class="banner-meta">
+            <div>
+                <span class="banner-meta-label">TINGKATAN / KELAS</span>
+                <span class="banner-meta-val">{label_tingkat_tampil} · {label_kelas_tampil}</span>
+            </div>
+            <div>
+                <span class="banner-meta-label">TAHUN & SEMESTER</span>
+                <span class="banner-meta-val">{tahun_ajaran_aktif} · {semester_aktif}</span>
+            </div>
+            <div>
+                <span class="banner-meta-label">ATURAN KELULUSAN</span>
+                <span class="banner-meta-val">{ringkasan_kkm}</span>
+            </div>
+            <div>
+                <span class="banner-meta-label">TOTAL BOBOT MAKSIMAL</span>
+                <span class="banner-meta-val">{total_bobot_diatur:g} Poin</span>
+            </div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    f"""
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div>
+                <div class="kpi-title">Total Soal</div>
+                <div class="kpi-num">{jumlah_soal}</div>
+                <div class="kpi-hint">Nomor 1 s.d. {jumlah_soal}</div>
+            </div>
+            <div class="kpi-icon">#</div>
+        </div>
+        <div class="kpi-card">
+            <div>
+                <div class="kpi-title">Total Poin Maksimal</div>
+                <div class="kpi-num">{total_bobot_diatur:g}</div>
+                <div class="kpi-hint">Skala konversi 0 - 100</div>
+            </div>
+            <div class="kpi-icon">∑</div>
+        </div>
+        <div class="kpi-card">
+            <div>
+                <div class="kpi-title">Peserta Terperiksa</div>
+                <div class="kpi-num">{jumlah_peserta_terperiksa}</div>
+                <div class="kpi-hint">Siap rekap Excel (.xlsx)</div>
+            </div>
+            <div class="kpi-icon">✓</div>
+        </div>
+        <div class="kpi-card">
+            <div>
+                <div class="kpi-title">Rata-Rata Nilai</div>
+                <div class="kpi-num">{rata_rata_nilai}</div>
+                <div class="kpi-hint">Berdasarkan hasil aktif</div>
+            </div>
+            <div class="kpi-icon">★</div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown('<div class="section-card">', unsafe_allow_html=True)
+st.markdown('<div class="daftar-title">⚙️ Konfigurasi Soal, Kunci PG & Bobot Poin</div>', unsafe_allow_html=True)
+
+jumlah_soal = int(
+    st.number_input(
+        "Total Soal:",
+        min_value=1,
+        max_value=60,
+        value=int(st.session_state["jumlah_soal_state"]),
+        step=1,
+    )
+)
+st.session_state["jumlah_soal_state"] = jumlah_soal
+
+jumlah_pg = 0
+jumlah_essay = 0
+opsi_huruf = ["A", "B", "C", "D"]
+
+if bentuk_soal == "Pilihan Ganda Saja":
+    jumlah_pg = jumlah_soal
+    c_opsi, c_info = st.columns([1.5, 3.5])
+    with c_opsi:
+        jumlah_opsi = st.selectbox("Jumlah Opsi PG:", options=["4 Opsi (A - D)", "5 Opsi (A - E)"], index=0)
+        opsi_huruf = ["A", "B", "C", "D"] if "4" in jumlah_opsi else ["A", "B", "C", "D", "E"]
+    with c_info:
+        st.info(f"Mode **Pilihan Ganda Saja**: Nomor **1 – {jumlah_pg}** ({', '.join(opsi_huruf)}).")
+elif bentuk_soal == "Campuran (Pilihan Ganda + Essay)":
+    c_pg, c_opsi, c_info = st.columns([1.3, 1.5, 2.5])
+    with c_pg:
+        jumlah_pg = int(
+            st.number_input(
+                "Jumlah Soal PG (mulai No. 1):",
+                min_value=1,
+                max_value=max(1, jumlah_soal - 1) if jumlah_soal > 1 else 1,
+                value=min(3, max(1, jumlah_soal - 1)),
+                step=1,
+            )
+        )
+    with c_opsi:
+        jumlah_opsi = st.selectbox("Jumlah Opsi PG:", options=["4 Opsi (A - D)", "5 Opsi (A - E)"], index=0)
+        opsi_huruf = ["A", "B", "C", "D"] if "4" in jumlah_opsi else ["A", "B", "C", "D", "E"]
+    jumlah_essay = max(0, jumlah_soal - jumlah_pg)
+    with c_info:
+        st.info(f"Nomor **1 – {jumlah_pg}** = PG · Nomor **{jumlah_pg + 1} – {jumlah_soal}** = Essay ({jumlah_essay} soal).")
+else:
+    jumlah_essay = jumlah_soal
+
+kunci_pg_dict: dict[int, str] = {}
+if jumlah_pg > 0:
+    st.markdown("---")
+    st.markdown("**Kunci Jawaban Pilihan Ganda:**")
+    for no_pg in range(1, jumlah_pg + 1):
+        if f"kunci_pg_{no_pg}" not in st.session_state:
+            st.session_state[f"kunci_pg_{no_pg}"] = ""
+
+    c_cepat1, c_cepat2, c_cepat3 = st.columns([2.2, 1.2, 1.2])
+    with c_cepat1:
+        kunci_string = st.text_input(
+            "Isi cepat kunci PG berurutan:",
+            placeholder="Contoh: A, B, C, D",
+        )
+    with c_cepat2:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        if st.button("Terapkan Urutan Kunci", type="primary"):
+            bersih = [ch for ch in kunci_string.upper() if ch in opsi_huruf]
+            for idx_h, huruf in enumerate(bersih[:jumlah_pg], start=1):
+                st.session_state[f"kunci_pg_{idx_h}"] = huruf
+            st.rerun()
+    with c_cepat3:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        if st.button("Reset Kunci PG"):
+            for no_pg in range(1, jumlah_pg + 1):
+                st.session_state[f"kunci_pg_{no_pg}"] = ""
+            st.rerun()
+
+    jumlah_kolom_ljk = 3 if jumlah_pg >= 15 else (2 if jumlah_pg >= 6 else 1)
+    per_kolom = (jumlah_pg + jumlah_kolom_ljk - 1) // jumlah_kolom_ljk
+    kolom_utama = st.columns(jumlah_kolom_ljk)
+
+    for k_idx in range(jumlah_kolom_ljk):
+        start_num = k_idx * per_kolom + 1
+        end_num = min(jumlah_pg, (k_idx + 1) * per_kolom)
+        with kolom_utama[k_idx]:
+            for no_pg in range(start_num, end_num + 1):
+                terpilih = st.session_state.get(f"kunci_pg_{no_pg}", "")
+                row_ljk = st.columns([0.8] + [1.0] * len(opsi_huruf))
+                with row_ljk[0]:
+                    st.markdown(f"<div class='nomor-ljk'>{no_pg}.</div>", unsafe_allow_html=True)
+                for idx_opt, huruf in enumerate(opsi_huruf):
+                    with row_ljk[idx_opt + 1]:
+                        is_selected = terpilih == huruf
+                        label_btn = f"✓ {huruf}" if is_selected else huruf
+                        if st.button(
+                            label_btn,
+                            key=f"btn_ljk_{no_pg}_{huruf}",
+                            type="primary" if is_selected else "secondary",
+                            use_container_width=True,
+                        ):
+                            st.session_state[f"kunci_pg_{no_pg}"] = "" if is_selected else huruf
+                            st.rerun()
+
+    for no_pg in range(1, jumlah_pg + 1):
+        kunci_pg_dict[no_pg] = st.session_state.get(f"kunci_pg_{no_pg}", "")
+
+st.markdown("---")
+st.markdown("**Bobot Poin Tiap Nomor Soal:**")
+c_def, c_koma, c_btn = st.columns([1.2, 2.2, 1.3])
+with c_def:
+    bobot_seragam = st.number_input("Poin seragam:", min_value=0.5, max_value=500.0, value=20.0, step=0.5)
+with c_koma:
+    daftar_koma = st.text_input("Atau daftar poin dipisah koma:", placeholder="Contoh: 20, 20, 20, 20, 20")
+with c_btn:
+    st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+    if st.button("Terapkan Poin Seragam", type="primary"):
+        for i in range(1, jumlah_soal + 1):
+            st.session_state[f"poin_soal_{i}"] = float(bobot_seragam)
+        st.rerun()
+
+if daftar_koma.strip():
+    try:
+        angka_list = [float(x.strip()) for x in daftar_koma.split(",") if x.strip()]
+        if angka_list and st.button("Terapkan Daftar Koma"):
+            for idx_k, val_k in enumerate(angka_list[:jumlah_soal], start=1):
+                st.session_state[f"poin_soal_{idx_k}"] = float(val_k)
+            st.rerun()
+    except ValueError:
+        st.caption("Format koma tidak valid.")
+
+bobot_per_nomor: dict[int, float] = {}
+cols_per_row = 6
+for start_no in range(1, jumlah_soal + 1, cols_per_row):
+    row_cols = st.columns(cols_per_row)
+    for offset in range(cols_per_row):
+        no_soal = start_no + offset
+        if no_soal <= jumlah_soal:
+            tag_jenis = "PG" if no_soal <= jumlah_pg else "Essay"
+            with row_cols[offset]:
+                val_poin = st.number_input(
+                    f"No {no_soal} ({tag_jenis})",
+                    min_value=0.5,
+                    max_value=500.0,
+                    step=0.5,
+                    key=f"poin_soal_{no_soal}",
+                )
+                bobot_per_nomor[no_soal] = float(val_poin)
+
+total_bobot_diatur = sum(bobot_per_nomor.values())
+st.caption(f"Total bobot maksimal ({jumlah_soal} soal): **{total_bobot_diatur:g} poin**")
+if abs(total_bobot_diatur - 100.0) > 1e-6:
+    st.warning(
+        f"⚠️ Total bobot saat ini **{total_bobot_diatur:g} poin** (tidak sama dengan `100` poin). "
+        "Nilai skala 0–100 tetap dihitung proporsional dari total bobot, atau sesuaikan bobot tiap soal agar berjumlah 100."
+    )
+st.markdown("</div>", unsafe_allow_html=True)
+
+st.markdown('<div class="section-card">', unsafe_allow_html=True)
+st.markdown('<div class="daftar-title">📂 Upload Lembar Jawaban, Kunci & Deteksi NISN Otomatis oleh AI</div>', unsafe_allow_html=True)
+
+MIME_MAP = {
+    "pdf": "application/pdf",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "txt": "text/plain",
+}
+
+mode_isi_pdf = "1 File = 1 Peserta"
+halaman_per_batch = 1
+target_nama_input = ""
+daftar_absen_input = ""
+file_absen = None
+file_kunci = None
+uploaded_files = None
+
+if "AI" in sumber_jawaban:
+    c_mode, c_batch, c_filter = st.columns([2.0, 1.0, 2.2])
+    with c_mode:
+        mode_isi_pdf = st.selectbox(
+            "Struktur Isi File PDF / Upload:",
+            options=[
+                "1 PDF = Banyak Siswa (Otomatis Periksa per Halaman/Siswa)",
+                "1 File = 1 Peserta",
+            ],
+        )
+    with c_batch:
+        halaman_per_batch = int(
+            st.number_input(
+                "Halaman / Proses:",
+                min_value=1,
+                max_value=5,
+                value=1,
+                step=1,
+                disabled=("1 File = 1 Peserta" in mode_isi_pdf),
+            )
+        )
+    with c_filter:
+        target_nama_input = st.text_input(
+            "Filter Nama Peserta Tertentu (Opsional):",
+            placeholder="Contoh: Muhammad Arya, Sartika",
+        )
+
+    st.markdown("---")
+    c_api, c_kunci_file, c_file = st.columns([1.1, 1.3, 1.4])
+
+    with c_api:
+        st.markdown("**1. Gemini API Key:**")
+        api_key = st.text_input(
+            "API Key",
+            key="api_key_input",
+            type="password",
+            placeholder="Tempel API Key...",
+            label_visibility="collapsed",
+        )
+        b_simpan, b_hapus = st.columns(2)
+        with b_simpan:
+            if st.button("Simpan Key", type="primary"):
+                if api_key.strip():
+                    simpan_api_key(api_key)
+                    st.success("Tersimpan.")
+                else:
+                    st.warning("Isi dulu.")
+        with b_hapus:
+            if st.button("Hapus Key"):
+                hapus_api_key()
+                st.session_state["api_key_input"] = ""
+                st.rerun()
+
+    with c_kunci_file:
+        st.markdown("**2. Upload File Kunci Jawaban (Opsional):**")
+        file_kunci = st.file_uploader(
+            "Upload kunci (DOCX, PDF, JPG, PNG, TXT)",
+            type=["docx", "pdf", "jpg", "jpeg", "png", "webp", "txt"],
+            accept_multiple_files=False,
+            key="uploader_kunci",
+            label_visibility="collapsed",
+        )
+        if file_kunci:
+            st.success(f"Kunci aktif: **{file_kunci.name}**")
+        kunci_atau_rubrik = st.text_area(
+            "Kunci / Rubrik Teks Singkat:",
+            placeholder="Ringkasan kunci essay atau catatan guru...",
+            height=75,
+        )
+
+    with c_file:
+        st.markdown("**3. Upload Lembar Jawaban / PDF Siswa (Wajib):**")
+        uploaded_files = st.file_uploader(
+            "Upload lembar jawaban (DOCX, PDF, JPG, PNG, WEBP)",
+            type=["docx", "pdf", "jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=True,
+            key="uploader_siswa",
+            label_visibility="collapsed",
+        )
+        if uploaded_files:
+            st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi NISN & membuat pantun viral unik tiap siswa.")
+        else:
+            st.warning("⚠️ Belum ada PDF/file lembar jawaban siswa diunggah. Kolom **Kelas** otomatis kosong & wajib diisi setelah file diunggah.")
+
+    with st.expander("📋 File Absen Tambahan / Manual (Opsional jika belum ada di PDF)", expanded=False):
+        a_col1, a_col2 = st.columns([1.4, 1.6])
+        with a_col1:
+            file_absen = st.file_uploader(
+                "Upload file absen (XLSX, XLS, CSV, DOCX, PDF, TXT):",
+                type=["xlsx", "xls", "csv", "docx", "pdf", "txt"],
+                accept_multiple_files=False,
+                key="uploader_absen",
+            )
+        with a_col2:
+            daftar_absen_input = st.text_area(
+                "Atau tempel daftar nama & NIS/NISN:",
+                placeholder="1. Muhammad Arya Dwi Anugrah | 0087362329",
+                height=90,
+            )
+
+    daftar_absen_lengkap = gabungkan_daftar_absen(
+        muat_data_absen_file(file_absen),
+        parse_absen_dari_teks(daftar_absen_input),
+        st.session_state.get("absen_ai_resmi", []),
+    )
+    daftar_target_nama = parse_daftar_nama(target_nama_input)
+
+    if daftar_absen_lengkap:
+        st.success(f"NISN & Daftar Hadir AI aktif: **{len(daftar_absen_lengkap)} siswa** siap diisikan otomatis ke rekap & Excel.")
+        with st.expander("Lihat daftar Nama & NISN hasil deteksi AI"):
+            st.dataframe(
+                pd.DataFrame([
+                    {"No. Absen": idx, "NISN": item["nis"], "Nama Siswa": item["nama"].upper()}
+                    for idx, item in enumerate(daftar_absen_lengkap, start=1)
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    _, btn_mid, _ = st.columns([1, 2, 1])
+    with btn_mid:
+        mulai_periksa_ai = st.button("🚀 MULAI PERIKSA LEMBAR JAWABAN", type="primary", use_container_width=True)
+
+    def panggil_gemini_dengan_retry(
+        client: genai.Client,
+        model: str,
+        contents: list,
+        config: types.GenerateContentConfig,
+        max_coba: int = 4,
+    ):
+        jeda = 2
+        for percobaan in range(1, max_coba + 1):
+            try:
+                return client.models.generate_content(model=model, contents=contents, config=config)
+            except Exception as err:
+                teks_err = str(err)
+                bisa_ulang = ("503" in teks_err) or ("UNAVAILABLE" in teks_err) or ("429" in teks_err)
+                if (not bisa_ulang) or (percobaan == max_coba):
+                    raise
+                time.sleep(jeda)
+                jeda *= 2
+
+    def deteksi_nisn_otomatis_ai(client: genai.Client, model: str, pdf_bytes: bytes, nama_file: str) -> list[dict[str, str]]:
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        if len(reader.pages) == 0:
+            return []
+
+        writer = pypdf.PdfWriter()
+        for idx_p in range(min(2, len(reader.pages))):
+            writer.add_page(reader.pages[idx_p])
+        buf = io.BytesIO()
+        writer.write(buf)
+
+        instruksi_nisn = f"""
+Tugas Anda adalah mendeteksi dan mengekstrak seluruh data NAMA SISWA dan NISN secara otomatis dari dokumen ini ({nama_file}).
+1. Periksa apakah ada daftar hadir / daftar nama siswa / kolom NIS atau NISN pada halaman ini.
+2. Jika ada, masukkan seluruh siswa ke `daftar_siswa` dengan `nama_siswa` dan `nisn` (ambil angka NIS/NISN yang tepat; jika tidak ada NISN pada baris tersebut, isi "-").
+3. Set `memiliki_daftar_hadir = true` jika ditemukan daftar nama/NISN siswa, atau `false` jika tidak ada.
+""".strip()
+
+        try:
+            resp = panggil_gemini_dengan_retry(
+                client=client,
+                model=model,
+                contents=[
+                    types.Part.from_bytes(data=buf.getvalue(), mime_type="application/pdf"),
+                    instruksi_nisn,
+                ],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=HasilDeteksiDaftarHadirAI,
+                    temperature=0.0,
+                ),
+            )
+            parsed = (
+                resp.parsed
+                if resp.parsed is not None
+                else HasilDeteksiDaftarHadirAI.model_validate(json.loads(resp.text))
+            )
+            if parsed.memiliki_daftar_hadir and parsed.daftar_siswa:
+                return [
+                    {
+                        "nama": s.nama_siswa.strip(),
+                        "nis": bersihkan_nis(s.nisn),
+                    }
+                    for s in parsed.daftar_siswa
+                    if s.nama_siswa and s.nama_siswa.strip()
+                ]
+        except Exception:
+            pass
+        return []
+
+    def pecah_pdf_per_chunk(pdf_bytes: bytes, pages_per_chunk: int) -> list[tuple[str, bytes]]:
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        total_hal = len(reader.pages)
+        chunks = []
+        for start_p in range(0, total_hal, pages_per_chunk):
+            end_p = min(total_hal, start_p + pages_per_chunk)
+            writer = pypdf.PdfWriter()
+            for p_idx in range(start_p, end_p):
+                writer.add_page(reader.pages[p_idx])
+            buf = io.BytesIO()
+            writer.write(buf)
+            label_hal = f"Hal {start_p + 1}" if start_p + 1 == end_p else f"Hal {start_p + 1}-{end_p}"
+            chunks.append((label_hal, buf.getvalue()))
+        return chunks
+
+    def format_daftar_bobot_dan_kunci() -> str:
+        baris = []
+        for no, bobot in bobot_per_nomor.items():
+            if no <= jumlah_pg:
+                kunci_h = kunci_pg_dict.get(no, "")
+                info_kunci = f"Kunci PG = {kunci_h}" if kunci_h else "Lihat kunci PG dari file kunci/soal"
+                baris.append(f"- Nomor {no} [Pilihan Ganda]: maksimal {bobot:g} poin | {info_kunci}")
+            else:
+                baris.append(f"- Nomor {no} [Essay]: maksimal {bobot:g} poin")
+        return "\n".join(baris)
+
+    def buat_contents_kunci(file_kunci_obj) -> list:
+        if file_kunci_obj is None:
+            return []
+        ext_k = file_kunci_obj.name.rsplit(".", 1)[-1].lower()
+        if ext_k == "docx":
+            teks_k = ekstrak_teks_docx(file_kunci_obj.getvalue())
+            return [f"ISI FILE KUNCI JAWABAN WORD ({file_kunci_obj.name}):\n{teks_k}"]
+        if ext_k == "txt":
+            teks_k = file_kunci_obj.getvalue().decode("utf-8", errors="ignore")
+            return [f"ISI FILE KUNCI JAWABAN ({file_kunci_obj.name}):\n{teks_k}"]
+        mime_k = MIME_MAP.get(ext_k, "application/octet-stream")
+        return [
+            f"LAMPIRAN FILE KUNCI JAWABAN RESMI ({file_kunci_obj.name}) — jadikan acuan utama:",
+            types.Part.from_bytes(data=file_kunci_obj.getvalue(), mime_type=mime_k),
+        ]
+
+    def periksa_bagian_dokumen(
+        client: genai.Client,
+        file_bytes: bytes,
+        ext_file: str,
+        label_sumber: str,
+        file_kunci_obj,
+        multi_siswa: bool,
+        absen_rujukan: list[dict[str, str]],
+    ) -> list[EvaluasiLembar]:
+        rincian = format_daftar_bobot_dan_kunci()
+        instruksi_multi = (
+            "Dokumen ini bisa berisi 1 atau beberapa siswa. Pisahkan setiap siswa menjadi entri tersendiri di daftar_peserta."
+            if multi_siswa
+            else "Dokumen ini milik 1 peserta."
+        )
+        instruksi_filter = ""
+        if daftar_target_nama:
+            instruksi_filter = (
+                f"\nFILTER NAMA PESERTA AKTIF: Guru HANYA ingin memeriksa peserta dengan nama berikut: "
+                f"{', '.join(daftar_target_nama)}. Jika lembar/siswa ini BUKAN salah satu nama tersebut, "
+                "set `halaman_kosong = true` dan jangan nilai."
+            )
+        instruksi_absen = ""
+        if absen_rujukan:
+            ringkas_absen = "; ".join(f"{x['nama']} [NISN: {x['nis']}]" for x in absen_rujukan)
+            instruksi_absen = (
+                f"\nDATA NISN & ABSEN SISWA TERDETEKSI: {ringkas_absen}. "
+                "Wajib cocokkan nama siswa pada lembar jawaban dengan nama yang paling sesuai pada daftar ini "
+                "dan masukkan NISN-nya secara otomatis ke field `nis_nisn` serta gunakan ejaan nama resmi tersebut."
+            )
+
+        info_kkm_prompt = f"KKM kelulusan adalah {kkm_aktif}." if gunakan_kkm else "Tidak memakai KKM kaku (skala 0-100)."
+
+        prompt = f"""
+Anda adalah guru pemeriksa lembar jawaban untuk tingkatan {tingkatan_pilihan}, Kelas {kelas_pilihan} ({bentuk_soal}, {tahun_ajaran_aktif} {semester_aktif}). {info_kkm_prompt}
+{instruksi_multi}
+{instruksi_filter}
+{instruksi_absen}
+
+Daftar nomor soal, jenis soal, bobot poin maksimal, dan kunci acuan:
+{rincian}
+
+ATURAN PENILAIAN:
+1. Jika halaman/dokumen ini HANYA berisi tabel Daftar Hadir / Absen Kelas (tanpa soal & jawaban siswa), atau halaman kosong/buram total, atau tidak termasuk filter nama peserta aktif, set `halaman_kosong = true`.
+2. Deteksi nama siswa pada lembar jawaban, lalu masukkan `nis_nisn` secara otomatis sesuai daftar absen/NISN (jika benar-benar tidak ada, isi `nis_nisn = "-"`).
+3. Cocokkan setiap jawaban siswa ke nomor soal yang tepat meskipun urutannya acak.
+4. Jika tulisan atau gambar kurang jelas:
+  - Jika masih terbaca arah/inti jawabannya dalam mode `{toleransi_mode}`, beri poin proporsional dan set `tulisan_jelas = false` serta status `"Perlu Cek Guru (Tulisan Samar)"`.
+  - Jika benar-benar tidak terbaca, beri 0 poin, set `tulisan_jelas = false`, dan status `"Perlu Cek Guru (Tulisan Samar)"`.
+5. Pastikan `poin_didapat` tiap nomor tidak melebihi `poin_maksimal`.
+6. Hitung `total_poin_didapat`, `total_poin_maksimal = {total_bobot_diatur:g}`, dan `nilai_skala_100 = round((total_poin_didapat / total_poin_maksimal) * 100)` (bilangan bulat).
+7. WAJIB buat `pantun_nilai` (pantun 4 baris berima a-b-a-b dengan baris dipisah `\n`) dan `kata_motivasi` (1 kalimat penyemangat) yang UNIK dan BERBEDA untuk SETIAP siswa:
+  - Selipkan nuansa / ungkapan viral bahasa Indonesia yang sopan, segar, dan kekinian (seperti variasi *"ubur-ubur ikan lele, mantap lee"*, *"menyala"*, *"gacor"*, *"sabar ya"*, atau ungkapan viral populer lainnya yang relevan dan ramah pelajar), tanpa kata kasar atau merendahkan.
+  - Sesuaikan nadanya dengan nilai siswa: nilai tinggi/tuntas bernada mengapresiasi prestasi, sedangkan nilai sedang/di bawah KKM bernada menyemangati agar tetap semangat belajar.
+  - Jangan menyalin pantun yang sama persis antar-siswa berbeda.
+{f"Catatan/rubrik tambahan dari guru:{chr(10)}{kunci_atau_rubrik}" if kunci_atau_rubrik.strip() else ""}
+""".strip()
+
+        if ext_file == "docx":
+            teks_docx = ekstrak_teks_docx(file_bytes)
+            gambar_docx = ekstrak_gambar_docx(file_bytes)
+            contents_kirim = buat_contents_kunci(file_kunci_obj) + [
+                f"LEMBAR JAWABAN SISWA FILE WORD ({label_sumber}):\n{teks_docx or '(Tidak ada teks paragraf/tabel)'}"
+            ]
+            for nama_img, img_bytes, img_mime in gambar_docx:
+                contents_kirim.append(f"Gambar di dalam file Word ({nama_img}):")
+                contents_kirim.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
+            contents_kirim.append(prompt)
+        else:
+            mime_type = MIME_MAP.get(ext_file, "application/octet-stream")
+            contents_kirim = buat_contents_kunci(file_kunci_obj) + [
+                f"LEMBAR JAWABAN SISWA ({label_sumber}):",
+                types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+                prompt,
+            ]
+
+        schema_target = EvaluasiMultiPeserta if multi_siswa else EvaluasiLembar
+        response = panggil_gemini_dengan_retry(
+            client=client,
+            model=model_name,
+            contents=contents_kirim,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=schema_target,
+                temperature=0.65,
+            ),
+        )
+
+        parsed_obj = response.parsed if response.parsed is not None else schema_target.model_validate(json.loads(response.text))
+        kandidat = (
+            [x for x in parsed_obj.daftar_peserta if not x.halaman_kosong]
+            if multi_siswa
+            else ([] if parsed_obj.halaman_kosong else [parsed_obj])
+        )
+
+        terfilter = []
+        for idx_ev, ev in enumerate(kandidat):
+            lolos, nama_cocok = cocokkan_nama_target(ev.nama_peserta, daftar_target_nama)
+            if not lolos:
+                continue
+            nama_final, nis_final, _ = cocokkan_ke_absen_lengkap(
+                nama_terbaca=nama_cocok,
+                nis_terbaca=ev.nis_nisn,
+                daftar_absen_lengkap=absen_rujukan,
+            )
+            ev.nama_peserta = nama_final
+            ev.nis_nisn = bersihkan_nis(nis_final)
+
+            motiv_fb, pantun_fb = buat_pantun_dan_motivasi_variasi(
+                ev.nilai_skala_100,
+                gunakan_kkm,
+                kkm_aktif,
+                seed_teks=f"{label_sumber}_{idx_ev}_{nama_final}_{nis_final}",
+            )
+            if not (ev.kata_motivasi or "").strip():
+                ev.kata_motivasi = motiv_fb
+            if not (ev.pantun_nilai or "").strip():
+                ev.pantun_nilai = pantun_fb
+
+            terfilter.append(ev)
+
+        return terfilter
+
+    if mulai_periksa_ai:
+        belum_upload_siswa = not bool(uploaded_files)
+        kosong_t = not bool(tingkatan_pilihan)
+        kosong_k = (not bool(kelas_pilihan)) or belum_upload_siswa
+        st.session_state["err_tingkat_kosong"] = kosong_t
+        st.session_state["err_kelas_kosong"] = kosong_k
+        if belum_upload_siswa or kosong_t or kosong_k:
+            masalah = []
+            if belum_upload_siswa:
+                masalah.append("**PDF / file lembar jawaban siswa** belum diunggah (wajib diunggah)")
+            if kosong_t:
+                masalah.append("**Tingkatan** belum dipilih")
+            if kosong_k:
+                masalah.append("**Kelas / Sheet** kosong & wajib diisi")
+            st.session_state["pesan_validasi_kolom"] = (
+                "Tidak bisa memulai periksa! " + " · ".join(masalah) + " (kolom yang bermasalah berkedip merah)."
+            )
+            st.rerun()
+        else:
+            st.session_state["pesan_validasi_kolom"] = ""
+
+        active_key = api_key.strip() or muat_api_key_tersimpan()
+        if not active_key:
+            st.error("Masukkan Gemini API Key terlebih dahulu.")
+            st.stop()
+
+        client = genai.Client(api_key=active_key)
+
+        absen_ai_terdeteksi: list[dict[str, str]] = []
+        for f in uploaded_files:
+            if f.name.lower().endswith(".pdf"):
+                absen_ai_terdeteksi.extend(
+                    deteksi_nisn_otomatis_ai(
+                        client=client,
+                        model=model_name,
+                        pdf_bytes=f.getvalue(),
+                        nama_file=f.name,
+                    )
+                )
+
+        daftar_absen_aktif = gabungkan_daftar_absen(
+            muat_data_absen_file(file_absen),
+            parse_absen_dari_teks(daftar_absen_input),
+            absen_ai_terdeteksi,
+        )
+        st.session_state["absen_ai_resmi"] = daftar_absen_aktif
+
+        for k_sess in list(st.session_state.keys()):
+            if k_sess.startswith("edit_nama_") or k_sess.startswith("edit_nis_"):
+                del st.session_state[k_sess]
+
+        hasil_batch = []
+        tugas_periksa = []
+        for f in uploaded_files:
+            ext = f.name.rsplit(".", 1)[-1].lower()
+            if ext == "pdf" and "Banyak Siswa" in mode_isi_pdf:
+                chunks = pecah_pdf_per_chunk(f.getvalue(), halaman_per_batch)
+                for label_hal, chunk_bytes in chunks:
+                    tugas_periksa.append((f"{f.name} ({label_hal})", chunk_bytes, "pdf", True))
+            else:
+                tugas_periksa.append((f.name, f.getvalue(), ext, False))
+
+        progress_bar = st.progress(0, text="AI sedang mendeteksi NISN, memeriksa jawaban & merangkai pantun unik...")
+        for idx, (label_item, item_bytes, item_ext, is_multi) in enumerate(tugas_periksa, start=1):
+            progress_bar.progress((idx - 1) / len(tugas_periksa), text=f"Memeriksa ({idx}/{len(tugas_periksa)}): {label_item}...")
+            try:
+                daftar_eval = periksa_bagian_dokumen(
+                    client=client,
+                    file_bytes=item_bytes,
+                    ext_file=item_ext,
+                    label_sumber=label_item,
+                    file_kunci_obj=file_kunci,
+                    multi_siswa=is_multi,
+                    absen_rujukan=daftar_absen_aktif,
+                )
+                for s_idx, ev in enumerate(daftar_eval, start=1):
+                    nama_sumber = label_item if len(daftar_eval) == 1 else f"{label_item} - Siswa #{s_idx}"
+                    hasil_batch.append({"filename": nama_sumber, "data": ev.model_dump(), "error": None})
+            except Exception as e:
+                hasil_batch.append({"filename": label_item, "data": None, "error": str(e)})
+
+            if idx < len(tugas_periksa):
+                time.sleep(0.8)
+
+        progress_bar.progress(1.0, text="Selesai mendeteksi NISN, memeriksa jawaban & menyusun pantun tiap siswa.")
+        st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
+        if any(x.get("data") for x in hasil_batch):
+            tambah_atau_perbarui_arsip_rekap(
+                judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {tahun_ajaran_aktif} {semester_aktif}",
+                tingkatan=tingkatan_pilihan,
+                kelas=kelas_pilihan,
+                tahun_ajaran=tahun_ajaran_aktif,
+                semester=semester_aktif,
+                gunakan_kkm=gunakan_kkm,
+                kkm=kkm_aktif,
+                jumlah_soal=jumlah_soal,
+                jumlah_pg=jumlah_pg,
+                bobot_per_nomor=bobot_per_nomor,
+                hasil_items=hasil_batch,
+                pemilik=st.session_state["user_aktif"],
+            )
+        st.rerun()
+
+else:
+    daftar_absen_lengkap = []
+    m_col1, m_col2, m_col3, m_col4 = st.columns([1.4, 1.2, 1.3, 1.7])
+    with m_col1:
+        nama_siswa_manual = st.text_input("Nama Siswa / Peserta:", placeholder="Contoh: Muhammad Arya Dwi Anugrah")
+    with m_col2:
+        nis_nisn_manual = st.text_input("NIS/NISN:", placeholder="Contoh: 0087362329")
+    with m_col3:
+        label_lembar_manual = st.text_input("Kode Lembar:", value="Lembar_Manual_1")
+    with m_col4:
+        ringkasan_manual = st.text_input("Catatan / Ringkasan Guru:", placeholder="Koreksi manual oleh guru")
+
+    detail_manual: list[HasilNomor] = []
+    for no_s in range(1, jumlah_soal + 1):
+        jenis_s = "Pilihan Ganda" if no_s <= jumlah_pg else "Essay"
+        poin_max_s = bobot_per_nomor[no_s]
+        kunci_s = kunci_pg_dict.get(no_s, "-") if jenis_s == "Pilihan Ganda" else "-"
+
+        r1, r2, r3, r4 = st.columns([1.2, 2.2, 1.4, 2.2])
+        with r1:
+            st.markdown(f"**Soal {no_s} ({jenis_s})**")
+            st.caption(f"Maks: {poin_max_s:g} poin")
+        with r2:
+            if jenis_s == "Pilihan Ganda":
+                pilihan_jwb = st.selectbox(
+                    f"Jawaban Siswa No {no_s}",
+                    options=["-"] + opsi_huruf + ["Kosong", "Ganda"],
+                    key=f"man_jwb_pg_{no_s}",
+                )
+                default_poin_s = float(poin_max_s) if (kunci_s and pilihan_jwb == kunci_s) else 0.0
+            else:
+                pilihan_jwb = st.text_input(f"Jawaban Siswa No {no_s}", key=f"man_jwb_es_{no_s}")
+                default_poin_s = float(poin_max_s)
+        with r3:
+            poin_s = st.number_input(
+                f"Poin No {no_s}",
+                min_value=0.0,
+                max_value=float(poin_max_s),
+                value=float(st.session_state.get(f"man_poin_{no_s}", default_poin_s)),
+                step=0.5,
+                key=f"man_poin_{no_s}",
+            )
+        with r4:
+            catatan_s = st.text_input(f"Catatan No {no_s}", key=f"man_cat_{no_s}")
+
+        status_s = (
+            ("Benar" if poin_s >= poin_max_s and poin_max_s > 0 else "Salah")
+            if jenis_s == "Pilihan Ganda"
+            else ("Cocok" if poin_s >= poin_max_s and poin_max_s > 0 else ("Cukup Mendekati" if poin_s > 0 else "Tidak Cocok"))
+        )
+        detail_manual.append(
+            HasilNomor(
+                nomor=no_s,
+                jenis_soal=jenis_s,
+                jawaban_peserta=str(pilihan_jwb) if pilihan_jwb else "-",
+                kunci_jawaban=kunci_s or "-",
+                status=status_s,
+                tulisan_jelas=True,
+                poin_didapat=float(poin_s),
+                poin_maksimal=float(poin_max_s),
+                catatan_singkat=catatan_s.strip() or "Diisi manual",
+            )
+        )
+
+    st.markdown("</div>", unsafe_allow_html=True)
+    _, btn_mid, _ = st.columns([1, 2, 1])
+    with btn_mid:
+        simpan_manual = st.button("✅ HITUNG & SIMPAN PENILAIAN MANUAL", type="primary", use_container_width=True)
+
+    if simpan_manual:
+        kosong_t = not bool(tingkatan_pilihan)
+        kosong_k = not bool(kelas_pilihan)
+        st.session_state["err_tingkat_kosong"] = kosong_t
+        st.session_state["err_kelas_kosong"] = kosong_k
+        if kosong_t or kosong_k:
+            st.session_state["pesan_validasi_kolom"] = (
+                "Tidak bisa menyimpan! Isi/pilih **Tingkatan** dan **Kelas / Sheet** terlebih dahulu (kolom yang belum diisi berkedip merah)."
+            )
+            st.rerun()
+        else:
+            st.session_state["pesan_validasi_kolom"] = ""
+
+        tot_didapat = sum(x.poin_didapat for x in detail_manual)
+        tot_maks = sum(x.poin_maksimal for x in detail_manual)
+        nilai_bulat = int(round((tot_didapat / tot_maks) * 100)) if tot_maks > 0 else 0
+        nama_man_bersih = nama_siswa_manual.strip() or "Tidak tercantum"
+        nis_man_bersih = bersihkan_nis(nis_nisn_manual)
+        motiv_man, pantun_man = buat_pantun_dan_motivasi_variasi(
+            nilai_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"manual_{nama_man_bersih}_{nis_man_bersih}"
+        )
+        eval_obj = EvaluasiLembar(
+            halaman_kosong=False,
+            nama_peserta=nama_man_bersih,
+            nis_nisn=nis_man_bersih,
+            ringkasan_umum=ringkasan_manual.strip() or "Penilaian diinput secara manual.",
+            kata_motivasi=motiv_man,
+            pantun_nilai=pantun_man,
+            detail_soal=detail_manual,
+            total_poin_didapat=tot_didapat,
+            total_poin_maksimal=tot_maks,
+            nilai_skala_100=float(nilai_bulat),
+        )
+        hasil_man = [
+            {"filename": label_lembar_manual.strip() or "Lembar_Manual", "data": eval_obj.model_dump(), "error": None}
+        ]
+        st.session_state["hasil_evaluasi_tersimpan"] = hasil_man
+        tambah_atau_perbarui_arsip_rekap(
+            judul_arsip=f"{tingkatan_pilihan} · {kelas_pilihan} · {eval_obj.nama_peserta}",
+            tingkatan=tingkatan_pilihan,
+            kelas=kelas_pilihan,
+            tahun_ajaran=tahun_ajaran_aktif,
+            semester=semester_aktif,
+            gunakan_kkm=gunakan_kkm,
+            kkm=kkm_aktif,
+            jumlah_soal=jumlah_soal,
+            jumlah_pg=jumlah_pg,
+            bobot_per_nomor=bobot_per_nomor,
+            hasil_items=hasil_man,
+            pemilik=st.session_state["user_aktif"],
+        )
+        st.rerun()
+
+st.markdown('<div class="section-card">', unsafe_allow_html=True)
+st.markdown(f'<div class="daftar-title">📊 Hasil & Rekapitulasi — {label_tingkat_tampil} · Kelas {label_kelas_tampil}</div>', unsafe_allow_html=True)
+
+with st.expander("➕ Tambah Peserta Manual / Susulan ke Rekap", expanded=False):
+    t_col1, t_col2, t_col3, t_col4 = st.columns([1.8, 1.3, 1.1, 1.8])
+    with t_col1:
+        add_nama = st.text_input("Nama Peserta Susulan:", placeholder="Contoh: Ahmad Fauzi", key="add_peserta_nama")
+    with t_col2:
+        add_nis = st.text_input("NIS/NISN:", placeholder="Contoh: 0081234567", key="add_peserta_nis")
+    with t_col3:
+        add_poin = st.number_input(
+            f"Total Poin (Maks {total_bobot_diatur:g}):",
+            min_value=0.0,
+            max_value=float(max(total_bobot_diatur, 0.5)),
+            value=0.0,
+            step=0.5,
+            key="add_peserta_poin",
+        )
+    with t_col4:
+        add_catatan = st.text_input("Keterangan:", value="Peserta susulan / input manual", key="add_peserta_cat")
+
+    if st.button("Simpan Peserta ke Rekap", type="primary"):
+        if not add_nama.strip():
+            st.warning("Isi nama peserta terlebih dahulu.")
+        else:
+            porsi = (float(add_poin) / total_bobot_diatur) if total_bobot_diatur > 0 else 0.0
+            detail_susulan = [
+                HasilNomor(
+                    nomor=no_i,
+                    jenis_soal="Pilihan Ganda" if no_i <= jumlah_pg else "Essay",
+                    jawaban_peserta="-",
+                    kunci_jawaban="-",
+                    status="Input Manual",
+                    tulisan_jelas=True,
+                    poin_didapat=round(bobot_per_nomor[no_i] * porsi, 2),
+                    poin_maksimal=float(bobot_per_nomor[no_i]),
+                    catatan_singkat=add_catatan.strip() or "Input manual",
+                ).model_dump()
+                for no_i in range(1, jumlah_soal + 1)
+            ]
+            nilai_s_bulat = int(round((float(add_poin) / total_bobot_diatur) * 100)) if total_bobot_diatur > 0 else 0
+            nama_s_bersih = add_nama.strip()
+            nis_s_bersih = bersihkan_nis(add_nis)
+            motiv_s, pantun_s = buat_pantun_dan_motivasi_variasi(
+                nilai_s_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"susulan_{nama_s_bersih}_{nis_s_bersih}"
+            )
+            ev_susulan = EvaluasiLembar(
+                halaman_kosong=False,
+                nama_peserta=nama_s_bersih,
+                nis_nisn=nis_s_bersih,
+                ringkasan_umum=add_catatan.strip() or "Peserta susulan / input manual",
+                kata_motivasi=motiv_s,
+                pantun_nilai=pantun_s,
+                detail_soal=[HasilNomor.model_validate(x) for x in detail_susulan],
+                total_poin_didapat=float(add_poin),
+                total_poin_maksimal=float(total_bobot_diatur),
+                nilai_skala_100=float(nilai_s_bulat),
+            )
+            st.session_state["hasil_evaluasi_tersimpan"].append({
+                "filename": f"Manual_{nama_s_bersih.replace(' ', '_')}",
+                "data": ev_susulan.model_dump(),
+                "error": None,
+            })
+            st.success(f"Peserta '{nama_s_bersih}' ditambahkan ke rekap.")
+            st.rerun()
+
+hasil_list = st.session_state.get("hasil_evaluasi_tersimpan", [])
+if hasil_list:
+    c_cari, c_urut, c_samar = st.columns([2.0, 1.5, 1.5])
+    with c_cari:
+        kata_cari_nama = st.text_input("Cari Nama Peserta:", placeholder="Ketik nama siswa untuk memfilter...")
+    with c_urut:
+        urutkan_berdasarkan = st.selectbox(
+            "Urutkan Rekap:",
+            options=["Sesuai Urutan Absen / Lembar", "Nama Peserta (A - Z)", "Nilai Tertinggi - Terendah"],
+        )
+    with c_samar:
+        st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
+        hanya_tulisan_samar = st.checkbox("Hanya Perlu Cek Tulisan Samar", value=False)
+
+    daftar_absen_rekap = gabungkan_daftar_absen(
+        muat_data_absen_file(file_absen),
+        parse_absen_dari_teks(daftar_absen_input),
+        st.session_state.get("absen_ai_resmi", []),
+    )
+
+    rekap_rows = []
+    akumulasi_butir: dict[int, list[float]] = {no_b: [] for no_b in range(1, jumlah_soal + 1)}
+
+    for entry_idx, item_entry in enumerate(hasil_list):
+        fname = item_entry["filename"]
+        if item_entry.get("error"):
+            st.error(f"Gagal memeriksa **{fname}**: {item_entry['error']}")
+            continue
+
+        d = item_entry["data"]
+        nama_awal = d.get("nama_peserta", "Tidak tercantum")
+        nis_awal = bersihkan_nis(d.get("nis_nisn", "-"))
+
+        if daftar_absen_rekap:
+            nama_sinkron, nis_sinkron, _ = cocokkan_ke_absen_lengkap(nama_awal, nis_awal, daftar_absen_rekap)
+            nis_sinkron = bersihkan_nis(nis_sinkron)
+            if f"edit_nama_{entry_idx}" not in st.session_state:
+                nama_awal = nama_sinkron
+            if f"edit_nis_{entry_idx}" not in st.session_state and nis_sinkron != "-":
+                nis_awal = nis_sinkron
+
+        nama_tersimpan_edit = st.session_state.get(f"edit_nama_{entry_idx}", nama_awal)
+        nis_tersimpan_edit = bersihkan_nis(st.session_state.get(f"edit_nis_{entry_idx}", nis_awal))
+
+        detail_list = d.get("detail_soal", [])
+        ada_samar = any(not x.get("tulisan_jelas", True) for x in detail_list)
+
+        if kata_cari_nama.strip() and kata_cari_nama.strip().lower() not in nama_tersimpan_edit.lower():
+            continue
+        if hanya_tulisan_samar and not ada_samar:
+            continue
+
+        tot_d_awal = sum(float(x.get("poin_didapat", 0)) for x in detail_list)
+        tot_m_awal = sum(float(x.get("poin_maksimal", 0)) for x in detail_list)
+        nilai_bulat_awal = int(round((tot_d_awal / tot_m_awal) * 100)) if tot_m_awal > 0 else 0
+        tanda_samar = " · Perlu Cek Tulisan Samar" if ada_samar else ""
+
+        with st.expander(
+            f"{fname} — {nama_tersimpan_edit} (NIS/NISN: {nis_tersimpan_edit}) | Nilai: {nilai_bulat_awal} ({tot_d_awal:g}/{tot_m_awal:g} poin){tanda_samar}",
+            expanded=ada_samar or hanya_tulisan_samar or bool(kata_cari_nama.strip()) or (len(hasil_list) <= 3),
+        ):
+            e_col1, e_col2 = st.columns([2.2, 1.3])
+            with e_col1:
+                nama_edit = st.text_input("Nama Peserta:", value=nama_awal, key=f"edit_nama_{entry_idx}")
+            with e_col2:
+                nis_edit = st.text_input("NIS/NISN:", value=nis_awal, key=f"edit_nis_{entry_idx}")
+            st.caption(f"Ringkasan: {d.get('ringkasan_umum', '')}")
+
+            df_detail_edit = pd.DataFrame([
+                {
+                    "No": x.get("nomor"),
+                    "Jenis": x.get("jenis_soal"),
+                    "Jawaban Siswa": x.get("jawaban_peserta"),
+                    "Status": x.get("status"),
+                    "Poin Didapat": float(x.get("poin_didapat", 0)),
+                    "Poin Maks": float(x.get("poin_maksimal", 0)),
+                    "Catatan Guru": x.get("catatan_singkat", ""),
+                }
+                for x in detail_list
+            ])
+
+            edited_df = st.data_editor(
+                df_detail_edit,
+                use_container_width=True,
+                hide_index=True,
+                disabled=["No", "Jenis", "Poin Maks"],
+                key=f"editor_detail_{entry_idx}",
+            )
+
+            for _, r_ed in edited_df.iterrows():
+                try:
+                    no_ed = int(r_ed["No"])
+                    p_ed = float(r_ed["Poin Didapat"])
+                    if no_ed in akumulasi_butir:
+                        akumulasi_butir[no_ed].append(p_ed)
+                except Exception:
+                    pass
+
+            tot_d = float(edited_df["Poin Didapat"].sum()) if not edited_df.empty else 0.0
+            tot_m = float(edited_df["Poin Maks"].sum()) if not edited_df.empty else 0.0
+            nilai_bulat = int(round((tot_d / tot_m) * 100)) if tot_m > 0 else 0
+            nis_bersih_final = bersihkan_nis(nis_edit)
+            _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
+
+            motiv_fb_row, pantun_fb_row = buat_pantun_dan_motivasi_variasi(
+                nilai_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"{entry_idx}_{nama_edit}_{nis_bersih_final}"
+            )
+            motiv_siswa = str(d.get("kata_motivasi") or "").strip() or motiv_fb_row
+            pantun_siswa = str(d.get("pantun_nilai") or "").strip() or pantun_fb_row
+
+            st.caption(f"💬 **Kata Motivasi:** {motiv_siswa}")
+            st.caption("🪶 **Pantun Nilai:** " + pantun_siswa.replace("\n", " / "))
+
+            baris_rekap = {
+                "_idx_absen": idx_absen,
+                "NIS/NISN": nis_bersih_final,
+                "Nama Peserta": str(nama_edit).upper(),
+                "Total Poin": f"{tot_d:g}/{tot_m:g}",
+                "Nilai (0-100)": nilai_bulat,
+            }
+            if gunakan_kkm:
+                baris_rekap["Ketuntasan"] = "Tuntas" if nilai_bulat >= kkm_aktif else "Belum Tuntas"
+            baris_rekap["Kata Motivasi"] = motiv_siswa
+            baris_rekap["Pantun Nilai"] = pantun_siswa
+            baris_rekap["Status Baca"] = "Perlu Cek Tulisan Samar" if ada_samar else "Jelas"
+            baris_rekap["Ringkasan Evaluasi"] = d.get("ringkasan_umum", "")
+            rekap_rows.append(baris_rekap)
+
+    if rekap_rows:
+        st.markdown("---")
+        df_rekap = pd.DataFrame(rekap_rows)
+        if urutkan_berdasarkan == "Nama Peserta (A - Z)":
+            df_rekap = df_rekap.sort_values(by="Nama Peserta", ascending=True)
+        elif urutkan_berdasarkan == "Nilai Tertinggi - Terendah":
+            df_rekap = df_rekap.sort_values(by="Nilai (0-100)", ascending=False)
+        elif daftar_absen_rekap:
+            df_rekap = df_rekap.sort_values(by="_idx_absen", ascending=True)
+
+        df_rekap = df_rekap.drop(columns=["_idx_absen"]).reset_index(drop=True)
+        df_rekap.insert(0, "NO.", range(1, len(df_rekap) + 1))
+        df_rekap["Nama Peserta"] = df_rekap["Nama Peserta"].fillna("").astype(str).str.upper()
+        df_rekap["NIS/NISN"] = df_rekap["NIS/NISN"].fillna("-").astype(str)
+        st.dataframe(df_rekap, use_container_width=True, hide_index=True)
+
+        baris_butir = []
+        for no_b in range(1, jumlah_soal + 1):
+            list_p = akumulasi_butir.get(no_b, [])
+            rata_p = round(sum(list_p) / len(list_p), 2) if list_p else 0.0
+            maks_p = float(bobot_per_nomor.get(no_b, 0.0))
+            persen_p = round((rata_p / maks_p) * 100, 1) if maks_p > 0 else 0.0
+            baris_butir.append({
+                "No. Soal": no_b,
+                "Jenis": "Pilihan Ganda" if no_b <= jumlah_pg else "Essay",
+                "Bobot Maks": f"{maks_p:g}",
+                "Rata-Rata Poin": rata_p,
+                "Persentase Tercapai (%)": persen_p,
+            })
+        df_butir_soal = pd.DataFrame(baris_butir)
+
+        kelas_excel_aman = kelas_pilihan or "BELUM_DIISI"
+        tingkat_excel_aman = tingkatan_pilihan or "BELUM_DIISI"
+
+        excel_bytes = buat_excel_rapi(
+            df_rekap,
+            sheet_title=f"Rekap {kelas_excel_aman}",
+            kelas=kelas_excel_aman,
+            tingkatan=tingkat_excel_aman,
+            tahun_ajaran=tahun_ajaran_aktif,
+            semester=semester_aktif,
+            gunakan_kkm=gunakan_kkm,
+            kkm=kkm_aktif,
+            kop_info=kop_aktif,
+            df_butir=df_butir_soal,
+        )
+        nama_file_excel = f"Rekap_Nilai_{tingkat_excel_aman.replace('/', '-')}_{kelas_excel_aman.replace(' ', '_')}_{tahun_ajaran_aktif.replace('/', '-')}.xlsx"
+        act_c1, act_c2 = st.columns([1.6, 1.4])
+        with act_c1:
+            st.download_button(
+                label="📥 Unduh Rekapitulasi Excel (.XLSX)",
+                data=excel_bytes,
+                file_name=nama_file_excel,
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+            )
+        with act_c2:
+            if st.button("💾 Simpan Rekap Aktif ke Arsip"):
+                tambah_atau_perbarui_arsip_rekap(
+                    judul_arsip=f"{tingkat_excel_aman} · {kelas_excel_aman} · {tahun_ajaran_aktif} {semester_aktif}",
+                    tingkatan=tingkat_excel_aman,
+                    kelas=kelas_excel_aman,
+                    tahun_ajaran=tahun_ajaran_aktif,
+                    semester=semester_aktif,
+                    gunakan_kkm=gunakan_kkm,
+                    kkm=kkm_aktif,
+                    jumlah_soal=jumlah_soal,
+                    jumlah_pg=jumlah_pg,
+                    bobot_per_nomor=bobot_per_nomor,
+                    hasil_items=hasil_list,
+                    pemilik=st.session_state["user_aktif"],
+                )
+                st.success("Rekap aktif disimpan ke Arsip Rekapitulasi.")
+                st.rerun()
+else:
+    st.info("Belum ada hasil koreksi yang ditampilkan. Upload lembar jawaban, gunakan **Tambah Peserta Manual / Susulan**, atau lihat **Arsip Rekapitulasi Tersimpan** di bawah.")
+
+st.markdown("---")
+st.markdown("**🗂️ Arsip Rekapitulasi Tersimpan (Dapat Dibuka & Diunduh dari Mana Saja):**")
+arsip_tersimpan = muat_arsip_rekap()
+
+with st.container(border=True):
+    st.markdown(
+        """
+        <style>
+            .st-key-arsip_header_row > div {
+                background: linear-gradient(90deg, #067655 0%, #055E43 100%) !important;
+                border-radius: 8px !important;
+                padding: 8px 10px !important;
+                margin-bottom: 4px !important;
+            }
+            .st-key-arsip_header_row p,
+            .st-key-arsip_header_row div {
+                color: #FFFFFF !important;
+                -webkit-text-fill-color: #FFFFFF !important;
+                font-weight: 700 !important;
+                font-size: 12.5px !important;
+            }
+            .st-key-arsip_row_even > div {
+                background-color: #FFFFFF !important;
+                border-radius: 6px !important;
+                padding: 4px 8px !important;
+                margin-bottom: 3px !important;
+            }
+            .st-key-arsip_row_odd > div {
+                background-color: #ECFDF5 !important;
+                border-radius: 6px !important;
+                padding: 4px 8px !important;
+                margin-bottom: 3px !important;
+            }
+            .arsip-cell-txt {
+                font-size: 13px !important;
+                color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
+                padding-top: 6px !important;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .arsip-cell-num {
+                font-size: 13px !important;
+                font-weight: 600 !important;
+                color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
+                padding-top: 6px !important;
+                text-align: center !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if arsip_tersimpan:
+        top_c1, top_c2, top_c3 = st.columns([3.5, 1.3, 0.5])
+        with top_c1:
+            cari_arsip = st.text_input(
+                "Cari arsip",
+                placeholder="🔍 Search judul, kelas, tingkatan, atau periode...",
+                label_visibility="collapsed",
+                key="input_cari_arsip",
+            )
+        with top_c2:
+            if st.button("↻ Muat Baru", use_container_width=True, key="btn_muat_ulang_arsip"):
+                st.session_state["arsip_halaman"] = 1
+                st.rerun()
+        with top_c3:
+            st.markdown("<div style='padding-top:6px;text-align:center;'>☰</div>", unsafe_allow_html=True)
+
+        q_arsip = (cari_arsip or "").strip().lower()
+        arsip_terfilter = []
+        for idx_asli, item_a in enumerate(arsip_tersimpan):
+            gab_teks = " ".join([
+                str(item_a.get("disimpan_pada", "")),
+                str(item_a.get("judul", "")),
+                str(item_a.get("tingkatan", "")),
+                str(item_a.get("kelas", "")),
+                str(item_a.get("tahun_ajaran", "")),
+                str(item_a.get("semester", "")),
+            ]).lower()
+            if not q_arsip or q_arsip in gab_teks:
+                arsip_terfilter.append((idx_asli, item_a))
+
+        per_hal = 8
+        total_data = len(arsip_terfilter)
+        total_hal = max(1, (total_data + per_hal - 1) // per_hal)
+        hal_aktif = min(max(1, int(st.session_state.get("arsip_halaman", 1))), total_hal)
+        st.session_state["arsip_halaman"] = hal_aktif
+
+        awal_idx = (hal_aktif - 1) * per_hal
+        akhir_idx = awal_idx + per_hal
+        halaman_items = arsip_terfilter[awal_idx:akhir_idx]
+
+        if halaman_items:
+            with st.container(key="arsip_header_row"):
+                h1, h2, h3, h4, h5, h6, h7 = st.columns([1.45, 2.55, 0.95, 1.05, 1.45, 0.95, 1.45])
+                h1.markdown("Waktu Simpan")
+                h2.markdown("Judul Rekap")
+                h3.markdown("Tingkatan")
+                h4.markdown("Kelas")
+                h5.markdown("Periode")
+                h6.markdown("Jumlah Peserta")
+                h7.markdown("<div style='text-align:center;'>Aksi</div>", unsafe_allow_html=True)
+
+            for pos_r, (idx_asli, a) in enumerate(halaman_items):
+                ar_id = a.get("id", f"arsip_{idx_asli}")
+                row_key = "arsip_row_even" if pos_r % 2 == 0 else "arsip_row_odd"
+                periode_str = f"{a.get('tahun_ajaran', '')} {a.get('semester', '')}".strip()
+
+                with st.container(key=row_key):
+                    c1, c2, c3, c4, c5, c6, c7 = st.columns([1.45, 2.55, 0.95, 1.05, 1.45, 0.95, 1.45])
+                    with c1:
+                        st.markdown(f"<div class='arsip-cell-txt'>{a.get('disimpan_pada', '-')}</div>", unsafe_allow_html=True)
+                    with c2:
+                        st.markdown(f"<div class='arsip-cell-txt'>{a.get('judul', '-')}</div>", unsafe_allow_html=True)
+                    with c3:
+                        st.markdown(f"<div class='arsip-cell-txt'>{a.get('tingkatan', '-')}</div>", unsafe_allow_html=True)
+                    with c4:
+                        st.markdown(f"<div class='arsip-cell-txt'>{a.get('kelas', '-')}</div>", unsafe_allow_html=True)
+                    with c5:
+                        st.markdown(f"<div class='arsip-cell-txt'>{periode_str or '-'}</div>", unsafe_allow_html=True)
+                    with c6:
+                        st.markdown(f"<div class='arsip-cell-num'>{int(a.get('jumlah_peserta', 0))}</div>", unsafe_allow_html=True)
+                    with c7:
+                        b_dl, b_del = st.columns([1.45, 0.65])
+                        with b_dl:
+                            excel_ar_bytes = buat_excel_dari_arsip(a, kop_aktif)
+                            if excel_ar_bytes:
+                                st.download_button(
+                                    label="⬇ Unduh",
+                                    data=excel_ar_bytes,
+                                    file_name=f"Arsip_{str(a.get('kelas', 'Rekap')).replace(' ', '_')}_{ar_id}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key=f"dl_arsip_{ar_id}_{idx_asli}",
+                                    use_container_width=True,
+                                )
+                            else:
+                                st.caption("-")
+                        with b_del:
+                            if st.button("✕", key=f"del_arsip_{ar_id}_{idx_asli}", help="Hapus arsip ini", use_container_width=True):
+                                hapus_arsip_rekap_by_id(ar_id)
+                                st.rerun()
+
+            st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
+            p_info, p_prev, p_num, p_next = st.columns([5.2, 1.2, 0.8, 1.2])
+            with p_info:
+                st.caption(f"Menampilkan {awal_idx + 1}–{min(akhir_idx, total_data)} dari {total_data} arsip")
+            with p_prev:
+                if st.button("Sebelumnya", disabled=(hal_aktif <= 1), use_container_width=True, key="arsip_prev"):
+                    st.session_state["arsip_halaman"] = hal_aktif - 1
+                    st.rerun()
+            with p_num:
+                st.markdown(f"<div style='text-align:center;padding-top:6px;font-weight:700;'>{hal_aktif} / {total_hal}</div>", unsafe_allow_html=True)
+            with p_next:
+                if st.button("Selanjutnya", disabled=(hal_aktif >= total_hal), use_container_width=True, key="arsip_next"):
+                    st.session_state["arsip_halaman"] = hal_aktif + 1
+                    st.rerun()
+        else:
+            st.info("Tidak ada arsip yang cocok dengan kata kunci pencarian.")
+
+        st.markdown("---")
+        b_arc1, b_arc2 = st.columns([1.4, 2.6])
+        with b_arc1:
+            st.download_button(
+                label="💾 Backup Arsip JSON",
+                data=json.dumps(arsip_tersimpan, indent=2, ensure_ascii=False).encode("utf-8"),
+                file_name=f"arsip_rekap_{date.today().isoformat()}.json",
+                mime="application/json",
+            )
+        with b_arc2:
+            up_arsip_json = st.file_uploader("♻️ Pulihkan / Gabungkan File Arsip JSON:", type=["json"], key="restore_arsip_json")
+            if up_arsip_json is not None:
+                try:
+                    data_ar_in = json.loads(up_arsip_json.getvalue().decode("utf-8"))
+                    if isinstance(data_ar_in, list):
+                        existing_ids = {x.get("id") for x in arsip_tersimpan}
+                        for item_in in data_ar_in:
+                            if isinstance(item_in, dict) and item_in.get("id") not in existing_ids:
+                                arsip_tersimpan.append(item_in)
+                                existing_ids.add(item_in.get("id"))
+                        simpan_arsip_rekap(arsip_tersimpan)
+                        st.success("Arsip JSON berhasil dipulihkan.")
+                        st.rerun()
+                    else:
+                        st.error("Format file JSON arsip harus berupa daftar (list).")
+                except Exception as err_ar:
+                    st.error(f"Gagal memulihkan arsip JSON: {err_ar}")
+    else:
+        st.caption("Belum ada arsip rekapitulasi tersimpan. Setiap pemeriksaan atau penyimpanan rekap akan otomatis masuk ke daftar ini.")
+
+st.markdown("</div>", unsafe_allow_html=True)
