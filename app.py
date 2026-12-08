@@ -1467,16 +1467,36 @@ with st.expander("🏫 Identitas Lembaga / Kop Rekap Excel", expanded=False):
 if st.session_state.get("role_aktif") == "admin":
     with st.expander("🎟️ Admin: Kelola & Backup Token", expanded=False):
         records_tok = muat_tokens_db()
+        st.session_state.setdefault("draft_token_val", buat_token_acak(role="guru"))
 
         def _sync_token_draft():
-            st.session_state["draft_token_val"] = buat_token_acak(role=st.session_state.get("adm_role_select", "guru"))
+            st.session_state["draft_token_val"] = buat_token_acak(
+                role=st.session_state.get("adm_role_select", "guru")
+            )
+
+        def _aksi_terbitkan_token(u_val, tok_val, exp_val, per_val, role_val):
+            ok_t, msg_t, _ = terbitkan_token_terkunci(
+                u_val, exp_val, per_val, role=role_val, token_kustom=tok_val
+            )
+            if ok_t:
+                st.session_state["adm_token_feedback"] = ("success", msg_t)
+                st.session_state["draft_token_val"] = buat_token_acak(role=role_val)
+            else:
+                st.session_state["adm_token_feedback"] = ("error", msg_t)
 
         a1, a2, a3, a4 = st.columns([1.3, 1.0, 1.8, 1.3])
-        u_target = a1.text_input("Username Terkunci:", placeholder="Contoh: guru_fiqih")
-        role_target = a2.selectbox("Peran:", options=["guru", "admin"], index=0, key="adm_role_select", on_change=_sync_token_draft)
-        if "draft_token_val" not in st.session_state:
-            st.session_state["draft_token_val"] = buat_token_acak(role=role_target)
-        tok_in = a3.text_input("Token Admin (6 Digit):" if role_target == "admin" else "Token Guru (20 Digit):", key="draft_token_val")
+        u_target = a1.text_input("Username Terkunci:", placeholder="Contoh: guru_fiqih", key="adm_u_target")
+        role_target = a2.selectbox(
+            "Peran:",
+            options=["guru", "admin"],
+            index=0,
+            key="adm_role_select",
+            on_change=_sync_token_draft,
+        )
+        tok_in = a3.text_input(
+            "Token Admin (6 Digit):" if role_target == "admin" else "Token Guru (20 Digit):",
+            key="draft_token_val",
+        )
         if role_target == "admin":
             a4.text_input("Masa Berlaku:", value="Tanpa Masa Berlaku", disabled=True)
             exp_semester_in = None
@@ -1485,22 +1505,32 @@ if st.session_state.get("role_aktif") == "admin":
 
         b1, b2, b3 = st.columns([1.2, 1.6, 1.4])
         b1.button("🎲 Acak Token", on_click=_sync_token_draft)
-        if b2.button("🔒 Terbitkan & Kunci", type="primary"):
-            ok_t, msg_t, _ = terbitkan_token_terkunci(
-                u_target, exp_semester_in, f"{tahun_ajaran_aktif} · {semester_aktif}", role=role_target, token_kustom=tok_in
-            )
-            if ok_t:
-                st.success(msg_t)
-                st.session_state["draft_token_val"] = buat_token_acak(role=role_target)
-                st.rerun()
-            else:
-                st.error(msg_t)
+        b2.button(
+            "🔒 Terbitkan & Kunci",
+            type="primary",
+            on_click=_aksi_terbitkan_token,
+            args=(
+                u_target,
+                tok_in,
+                exp_semester_in,
+                f"{tahun_ajaran_aktif} · {semester_aktif}",
+                role_target,
+            ),
+        )
         b3.download_button(
             "💾 Backup JSON Token",
             data=json.dumps(records_tok, indent=2, ensure_ascii=False).encode("utf-8"),
             file_name=f"backup_token_{date.today().isoformat()}.json",
             mime="application/json",
         )
+
+        feedback = st.session_state.pop("adm_token_feedback", None)
+        if feedback:
+            jenis_fb, teks_fb = feedback
+            if jenis_fb == "success":
+                st.success(teks_fb)
+            else:
+                st.error(teks_fb)
 
         if records_tok:
             st.dataframe(
@@ -1517,6 +1547,43 @@ if st.session_state.get("role_aktif") == "admin":
                 use_container_width=True,
                 hide_index=True,
             )
+
+            pilihan_tok_id = st.selectbox(
+                "Pilih Token untuk Diperpanjang / Diubah Status:",
+                options=[r["id"] for r in records_tok],
+                format_func=lambda tid: next(
+                    (
+                        f"{x.get('username_tampil', x.get('username_terikat', '-'))} ({x.get('role', 'guru')}) — {x.get('token_preview', '-')}"
+                        for x in records_tok
+                        if x["id"] == tid
+                    ),
+                    tid,
+                ),
+            )
+            m1, m2, m3 = st.columns([1.4, 1.2, 1.2])
+            tgl_perpanjang = m1.text_input("Tanggal Berlaku Baru (Guru):", value=akhir_semester_otomatis(), key="adm_exp_edit")
+            m2.markdown("<div style='height:24px;'></div>", unsafe_allow_html=True)
+            if m2.button("📅 Perpanjang Semester"):
+                try:
+                    tgl_bersih = date.fromisoformat(tgl_perpanjang.strip()).isoformat()
+                    for r in records_tok:
+                        if r["id"] == pilihan_tok_id:
+                            if r.get("role") != "admin":
+                                r["berlaku_sampai"] = tgl_bersih
+                            r["aktif"] = True
+                    simpan_json_aman(TOKENS_DB_FILE, records_tok)
+                    st.success("Masa berlaku / status token diperbarui.")
+                    st.rerun()
+                except ValueError:
+                    st.error("Format tanggal harus YYYY-MM-DD.")
+
+            m3.markdown("<div style='height:24px;'></div>", unsafe_allow_html=True)
+            if m3.button("⛔ Cabut / Aktifkan"):
+                for r in records_tok:
+                    if r["id"] == pilihan_tok_id:
+                        r["aktif"] = not bool(r.get("aktif", True))
+                simpan_json_aman(TOKENS_DB_FILE, records_tok)
+                st.rerun()
 
 jumlah_soal = int(st.number_input("Total Soal:", min_value=1, max_value=60, value=int(st.session_state["jumlah_soal_state"]), step=1))
 st.session_state["jumlah_soal_state"] = jumlah_soal
