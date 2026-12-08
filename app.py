@@ -32,7 +32,7 @@ SESSION_SIGN_SECRET = os.getenv("APP_SESSION_SECRET", "arcell-pemeriksa-soal-202
 
 
 # ==============================================================================
-# HELPER PERIODE SEMESTER, KOP LEMBAGA, PANTUN VIRAL UNIK, TOKEN & ARSIP
+# HELPER PERIODE SEMESTER, KOP LEMBAGA, KOMENTAR/PANTUN UNIK, TOKEN & ARSIP
 # ==============================================================================
 def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[str, str]:
     sekarang = tanggal or datetime.now()
@@ -44,163 +44,59 @@ def deteksi_periode_otomatis(tanggal: datetime | date | None = None) -> tuple[st
 
 
 def akhir_semester_otomatis(tanggal: datetime | date | None = None) -> str:
-    """
-    Semester 1 (Ganjil): Juli - Desember -> berakhir 31 Desember tahun berjalan.
-    Semester 2 (Genap): Januari - Juni -> berakhir 30 Juni tahun berjalan.
-    """
     sekarang = tanggal or datetime.now()
     if sekarang.month >= 7:
         return f"{sekarang.year}-12-31"
     return f"{sekarang.year}-06-30"
 
 
-def buat_pantun_dan_motivasi_variasi(
+def buat_komentar_nilai_variasi(
     nilai: float,
     gunakan_kkm: bool = True,
     kkm: int = 75,
     seed_teks: str = "",
-) -> tuple[str, str]:
+) -> str:
     """
-    Cadangan lokal dengan banyak variasi pantun & frasa viral sopan agar tiap siswa berbeda.
+    Menghasilkan komentar / pantun singkat ala guru berdasarkan contoh gambar & rentang nilai.
     """
     n = max(0.0, min(100.0, float(nilai)))
     ambang_lulus = float(kkm) if gunakan_kkm else 75.0
     rng = random.Random(f"{seed_teks}|{round(n, 1)}|{datetime.now().microsecond}")
 
-    if n >= 90:
-        bank_motivasi = [
-            "Ubur-ubur ikan lele, nilaimu mantap lee! Pertahankan konsistensi belajarmu.",
-            "Menyala abangkuh/kakakku! Prestasi kinclong begini bikin bangga.",
-            "Gacor parah! Ketelitianmu membuahkan hasil terbaik hari ini.",
-            "Kelas banget! Terus asah ilmu supaya makin melesat.",
+    if n <= 30:
+        bank_komentar = [
+            "Ini nilai atau nomor antrian !!!",
+            "Ini nilai atau harga seblak ges, sedih deh",
+            "Menangis darah lihat nilai ini lee !!!",
+            "Nilainya kecil, perjuangannya sebesar angkasa :)",
+            "Sabar ya nak, ini baru pemanasan...",
         ]
-        bank_pantun = [
-            (
-                "Ubur-ubur ikan lele,\n"
-                "Dapat nilai tinggi mantap lee;\n"
-                "Terus belajar sepanjang hari,\n"
-                "Prestasi hebat makin terukir rapi."
-            ),
-            (
-                "Jalan-jalan ke kota lama,\n"
-                "Beli es kelapa di pinggir kali;\n"
-                "Nilai gemilang sungguh utama,\n"
-                "Pertahankan terus prestasi ini."
-            ),
-            (
-                "Burung pipit hinggap di dahan,\n"
-                "Berkicau merdu menyambut pagi;\n"
-                "Hasil memuaskan penuh harapan,\n"
-                "Tetap rendah hati dan terus beraksi."
-            ),
-            (
-                "Pasang pelita di atas meja,\n"
-                "Cahaya terang menerangi ruang;\n"
-                "Usaha keras takkan sia-sia,\n"
-                "Langkah cemerlang siap berjuang."
-            ),
-        ]
-    elif n >= ambang_lulus:
-        bank_motivasi = [
-            "Ubur-ubur ikan lele, tuntas juga lee! Sedikit lagi menuju puncak.",
-            "Aman terkendali! Capaian yang solid, gas terus tingkatkan.",
-            "Mantap jiwa! Hasilnya patut diapresiasi, ayo naikkan lagi levelnya.",
-            "Cakep pol! Sudah melewati target, pertahankan ritme belajarmu.",
-        ]
-        bank_pantun = [
-            (
-                "Ubur-ubur ikan lele,\n"
-                "Target tercapai asik juga lee;\n"
-                "Jangan cepat merasa puas,\n"
-                "Gali ilmu biar makin luas."
-            ),
-            (
-                "Petik mangga di kebun pak tani,\n"
-                "Buahnya manis segar rasanya;\n"
-                "Capaian bagus patut disyukuri,\n"
-                "Asah terus nalar dan logika."
-            ),
-            (
-                "Perahu layar mengarungi teluk,\n"
-                "Ombak tenang angin pun sepoi;\n"
-                "Belajar tekun membawa petunjuk,\n"
-                "Masa depan cerah menanti."
-            ),
-            (
-                "Hujan rintik membasahi taman,\n"
-                "Bunga mekar menebar wangi;\n"
-                "Terus melangkah penuh keyakinan,\n"
-                "Ilmu diraih makin tinggi."
-            ),
-        ]
-    elif n >= 60:
-        bank_motivasi = [
-            "Ubur-ubur ikan lele, dikit lagi tuh lee! Evaluasi bagian yang belum pas.",
-            "Sabar ya, proses tidak mengkhianati hasil. Pelan-pelan pasti naik!",
-            "Hampir sampai garis aman! Cek kembali catatan soal yang masih keliru.",
-            "Sudah ada progres yang bagus, tinggal perkuat fokus di materi inti.",
-        ]
-        bank_pantun = [
-            (
-                "Ubur-ubur ikan lele,\n"
-                "Kurang dikit lagi semangat lee;\n"
-                "Pelajari soal yang masih salah,\n"
-                "Pasti ke depan makin terarah."
-            ),
-            (
-                "Tanam benih di tanah subur,\n"
-                "Disiram air setiap senja;\n"
-                "Semangat belajar jangan luntur,\n"
-                "Pasti membuahkan hasil nyata."
-            ),
-            (
-                "Naik sepeda menyusuri kota,\n"
-                "Singgah sebentar beli roti;\n"
-                "Jadikan nilai sebagai peta,\n"
-                "Perbaiki bagian yang belum pasti."
-            ),
-            (
-                "Awan putih berarak pelan,\n"
-                "Menyapa bukit di kejauhan;\n"
-                "Tetap tekun di setiap latihan,\n"
-                "Kunci sukses ada di genggaman."
-            ),
-        ]
+    elif n < ambang_lulus:
+        selisih = max(1, int(round(ambang_lulus - n)))
+        if n >= ambang_lulus - 10:
+            bank_komentar = [
+                f"Buah mangga buah manalagi, kurang {selisih} lagi",
+                f"Masih kurang {selisih} poin lagi !!",
+                "Dikit lagi nyampe KKM, semangat lee!",
+                "Hampir tuntas tuh, tinggal dikit lagi!",
+            ]
+        else:
+            bank_komentar = [
+                "Kurang banyak le nilainya hmhmhm...",
+                "Nilainya kecil, perjuangannya sebesar angkasa :)",
+                "Tukang bubur naik haji, nilainya kurang banyak lagi :(",
+                "Uuuu, belum nyampek KKM",
+                f"Masih kurang {selisih} poin lagi !!",
+            ]
     else:
-        bank_motivasi = [
-            "Ubur-ubur ikan lele, jangan kendor lee! Masih ada waktu buat bangkit.",
-            "Sabar ya, nilai hari ini bukan garis finish. Yuk mulai susun strategi belajar!",
-            "Tetap semangat! Setiap kesalahan hari ini adalah pelajaran berharga.",
-            "Jangan menyerah dulu, diskusikan materi yang sulit dan coba lagi dengan fokus.",
-        ]
-        bank_pantun = [
-            (
-                "Ubur-ubur ikan lele,\n"
-                "Ayo bangkit lagi semangat lee;\n"
-                "Kegagalan kecil bukan akhir cerita,\n"
-                "Terus berjuang meraih cita."
-            ),
-            (
-                "Air sungai mengalir tenang,\n"
-                "Menuju laut yang begitu luas;\n"
-                "Jangan pernah merasa bimbang,\n"
-                "Belajar giat membawa tuntas."
-            ),
-            (
-                "Mentari pagi bersinar hangat,\n"
-                "Menghapus embun di dedaunan;\n"
-                "Bangun kembali rasa semangat,\n"
-                "Siapkan langkah penuh harapan."
-            ),
-            (
-                "Menulis tinta di atas kertas,\n"
-                "Menyusun kata penuh makna;\n"
-                "Meski lelah jangan lekas lepas,\n"
-                "Usaha jujur pasti bermakna."
-            ),
+        bank_komentar = [
+            "Ubur-ubur ikan lele, nilaimu aman le :)",
+            "Mantap jiwa! Nilai aman terkendali :)",
+            "Cakep pol, pertahankan ya lee!",
+            "Keren, hasil belajarmu membuahkan hasil!",
         ]
 
-    return rng.choice(bank_motivasi), rng.choice(bank_pantun)
+    return rng.choice(bank_komentar)
 
 
 def muat_kop_lembaga() -> dict[str, str]:
@@ -256,11 +152,10 @@ def buat_excel_dari_arsip(arsip_item: dict, kop_info: dict[str, str]) -> bytes |
         td_a = sum(float(x.get("poin_didapat", 0)) for x in det_a)
         tm_a = sum(float(x.get("poin_maksimal", 0)) for x in det_a)
         nil_a = int(round((td_a / tm_a) * 100)) if tm_a > 0 else 0
-        motiv_fb, pantun_fb = buat_pantun_dan_motivasi_variasi(
+        komentar_fb = buat_komentar_nilai_variasi(
             nil_a, ar_kkm_aktif, ar_kkm_val, seed_teks=f"{idx_a}_{da.get('nama_peserta', '')}"
         )
-        motiv_a = str(da.get("kata_motivasi") or "").strip() or motiv_fb
-        pantun_a = str(da.get("pantun_nilai") or "").strip() or pantun_fb
+        komentar_a = str(da.get("pantun_nilai") or "").strip() or komentar_fb
         bar_a = {
             "NO.": idx_a,
             "NIS/NISN": bersihkan_nis(da.get("nis_nisn", "-")),
@@ -270,8 +165,7 @@ def buat_excel_dari_arsip(arsip_item: dict, kop_info: dict[str, str]) -> bytes |
         }
         if ar_kkm_aktif:
             bar_a["KETUNTASAN"] = "Tuntas" if nil_a >= ar_kkm_val else "Belum Tuntas"
-        bar_a["KATA MOTIVASI"] = motiv_a
-        bar_a["PANTUN NILAI"] = pantun_a
+        bar_a["KOMENTAR / PANTUN"] = komentar_a
         bar_a["RINGKASAN EVALUASI"] = da.get("ringkasan_umum", "")
         rows_ar.append(bar_a)
 
@@ -1060,18 +954,16 @@ def buat_excel_rapi(
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 if "NIS/NISN" in col_name:
                     cell.number_format = "@"
-            elif "PANTUN" in col_name or "MOTIVASI" in col_name:
-                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-            is_pantun = "PANTUN" in col_name
+            is_komentar = "PANTUN" in col_name or "KOMENTAR" in col_name
             cell.font = Font(
                 name="Calibri",
-                size=10.5 if is_pantun else 11,
-                italic=is_pantun,
+                size=10.5 if is_komentar else 11,
+                italic=is_komentar,
                 bold=False,
-                color="065F46" if is_pantun else "0F172A",
+                color="065F46" if is_komentar else "0F172A",
             )
             cell.border = cell_border
 
@@ -1122,7 +1014,7 @@ def buat_excel_rapi(
             longest_line = max((len(line) for line in v_str.splitlines()), default=0)
             if longest_line > max_len:
                 max_len = longest_line
-        batas_lebar = 54 if "PANTUN" in col_title or "MOTIVASI" in col_title else 85
+        batas_lebar = 54 if "PANTUN" in col_title or "KOMENTAR" in col_title else 85
         ws.column_dimensions[col_letter].width = min(max(max_len + 5, 12), batas_lebar)
 
     ws.freeze_panes = f"A{start_table_row + 1}"
@@ -1197,13 +1089,9 @@ class EvaluasiLembar(BaseModel):
     nama_peserta: str = Field(default="Tidak tercantum", description="Nama siswa/peserta pada lembar jawaban ini")
     nis_nisn: str = Field(default="-", description="NIS atau NISN siswa yang dicocokkan dari daftar hadir/NISN, isi '-' jika tidak ada")
     ringkasan_umum: str = Field(description="Ringkasan singkat hasil pemeriksaan siswa ini")
-    kata_motivasi: str = Field(
-        default="",
-        description="1 kalimat motivasi & frasa viral sopan yang unik dan berbeda tiap siswa sesuai nilainya",
-    )
     pantun_nilai: str = Field(
         default="",
-        description="1 pantun 4 baris yang unik dan berbeda tiap siswa dengan sentuhan kata/frasa viral sopan sesuai nilainya",
+        description="1 komentar atau pantun singkat ala guru viral yang sopan, jenaka, dan unik untuk tiap siswa sesuai nilainya",
     )
     detail_soal: list[HasilNomor]
     total_poin_didapat: float
@@ -1502,7 +1390,7 @@ def tampilkan_halaman_login():
                     <h1 class="brand-heading">Sistem Koreksi & Rekap Nilai Akademik</h1>
                     <p class="brand-desc">
                         Platform pemeriksaan lembar jawaban cerdas dengan autentikasi token terkunci per akun,
-                        deteksi NISN otomatis, pantun viral unik per siswa, dan rekapitulasi nilai siap ekspor.
+                        deteksi NISN otomatis, komentar/pantun unik per siswa, dan rekapitulasi nilai siap ekspor.
                     </p>
                     <div class="brand-features">
                         <div class="brand-feat-item">
@@ -1512,7 +1400,7 @@ def tampilkan_halaman_login():
                             <strong>⚡ Koreksi PG & Essay Terstruktur:</strong> Penilaian otomatis dengan bobot poin per nomor serta penyesuaian manual yang fleksibel.
                         </div>
                         <div class="brand-feat-item">
-                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas tingkatan, kelas, pantun viral unik tiap siswa, statistik kelas, dan nilai skala 0–100.
+                            <strong>📊 Rekap Terstandar (.XLSX):</strong> Otomatis menyusun identitas tingkatan, kelas, komentar/pantun unik tiap siswa, statistik kelas, dan nilai skala 0–100.
                         </div>
                     </div>
                 </div>
@@ -2768,7 +2656,7 @@ if "AI" in sumber_jawaban:
             label_visibility="collapsed",
         )
         if uploaded_files:
-            st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi NISN & membuat pantun viral unik tiap siswa.")
+            st.info(f"**{len(uploaded_files)} file** siap diperiksa · AI akan mendeteksi NISN & membuat komentar/pantun unik tiap siswa.")
         else:
             st.warning("⚠️ Belum ada PDF/file lembar jawaban siswa diunggah. Kolom **Kelas** otomatis kosong & wajib diisi setelah file diunggah.")
 
@@ -2975,10 +2863,11 @@ ATURAN PENILAIAN:
   - Jika benar-benar tidak terbaca, beri 0 poin, set `tulisan_jelas = false`, dan status `"Perlu Cek Guru (Tulisan Samar)"`.
 5. Pastikan `poin_didapat` tiap nomor tidak melebihi `poin_maksimal`.
 6. Hitung `total_poin_didapat`, `total_poin_maksimal = {total_bobot_diatur:g}`, dan `nilai_skala_100 = round((total_poin_didapat / total_poin_maksimal) * 100)` (bilangan bulat).
-7. WAJIB buat `pantun_nilai` (pantun 4 baris berima a-b-a-b dengan baris dipisah `\n`) dan `kata_motivasi` (1 kalimat penyemangat) yang UNIK dan BERBEDA untuk SETIAP siswa:
-  - Selipkan nuansa / ungkapan viral bahasa Indonesia yang sopan, segar, dan kekinian (seperti variasi *"ubur-ubur ikan lele, mantap lee"*, *"menyala"*, *"gacor"*, *"sabar ya"*, atau ungkapan viral populer lainnya yang relevan dan ramah pelajar), tanpa kata kasar atau merendahkan.
-  - Sesuaikan nadanya dengan nilai siswa: nilai tinggi/tuntas bernada mengapresiasi prestasi, sedangkan nilai sedang/di bawah KKM bernada menyemangati agar tetap semangat belajar.
-  - Jangan menyalin pantun yang sama persis antar-siswa berbeda.
+7. WAJIB buat `pantun_nilai` (1 komentar atau pantun singkat ala guru viral yang sopan, jenaka, dan unik untuk tiap siswa) yang BERBEDA antar-siswa sesuai rentang nilainya:
+  - Nilai tinggi/aman: "Ubur-ubur ikan lele, nilaimu aman le :)" atau variasi serupa.
+  - Nilai mendekati KKM: "Buah mangga buah manalagi, kurang ... lagi" atau variasi serupa.
+  - Nilai kurang: "Kurang banyak le nilainya hmhmhm...", "Nilainya kecil, perjuangannya sebesar angkasa :)", "Tukang bubur naik haji, nilainya kurang banyak lagi :(", "Uuuu, belum nyampek KKM", atau "Masih kurang ... poin lagi !!".
+  - Nilai sangat rendah (<=30): "Ini nilai atau nomor antrian !!!", "Ini nilai atau harga seblak ges, sedih deh", atau "Menangis darah lihat nilai ini lee !!!".
 {f"Catatan/rubrik tambahan dari guru:{chr(10)}{kunci_atau_rubrik}" if kunci_atau_rubrik.strip() else ""}
 """.strip()
 
@@ -3032,16 +2921,14 @@ ATURAN PENILAIAN:
             ev.nama_peserta = nama_final
             ev.nis_nisn = bersihkan_nis(nis_final)
 
-            motiv_fb, pantun_fb = buat_pantun_dan_motivasi_variasi(
+            komentar_fb = buat_komentar_nilai_variasi(
                 ev.nilai_skala_100,
                 gunakan_kkm,
                 kkm_aktif,
                 seed_teks=f"{label_sumber}_{idx_ev}_{nama_final}_{nis_final}",
             )
-            if not (ev.kata_motivasi or "").strip():
-                ev.kata_motivasi = motiv_fb
             if not (ev.pantun_nilai or "").strip():
-                ev.pantun_nilai = pantun_fb
+                ev.pantun_nilai = komentar_fb
 
             terfilter.append(ev)
 
@@ -3109,7 +2996,7 @@ ATURAN PENILAIAN:
             else:
                 tugas_periksa.append((f.name, f.getvalue(), ext, False))
 
-        progress_bar = st.progress(0, text="AI sedang mendeteksi NISN, memeriksa jawaban & merangkai pantun unik...")
+        progress_bar = st.progress(0, text="AI sedang mendeteksi NISN, memeriksa jawaban & merangkai komentar unik...")
         for idx, (label_item, item_bytes, item_ext, is_multi) in enumerate(tugas_periksa, start=1):
             progress_bar.progress((idx - 1) / len(tugas_periksa), text=f"Memeriksa ({idx}/{len(tugas_periksa)}): {label_item}...")
             try:
@@ -3131,7 +3018,7 @@ ATURAN PENILAIAN:
             if idx < len(tugas_periksa):
                 time.sleep(0.8)
 
-        progress_bar.progress(1.0, text="Selesai mendeteksi NISN, memeriksa jawaban & menyusun pantun tiap siswa.")
+        progress_bar.progress(1.0, text="Selesai mendeteksi NISN, memeriksa jawaban & menyusun komentar tiap siswa.")
         st.session_state["hasil_evaluasi_tersimpan"] = hasil_batch
         if any(x.get("data") for x in hasil_batch):
             tambah_atau_perbarui_arsip_rekap(
@@ -3237,7 +3124,7 @@ else:
         nilai_bulat = int(round((tot_didapat / tot_maks) * 100)) if tot_maks > 0 else 0
         nama_man_bersih = nama_siswa_manual.strip() or "Tidak tercantum"
         nis_man_bersih = bersihkan_nis(nis_nisn_manual)
-        motiv_man, pantun_man = buat_pantun_dan_motivasi_variasi(
+        komentar_man = buat_komentar_nilai_variasi(
             nilai_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"manual_{nama_man_bersih}_{nis_man_bersih}"
         )
         eval_obj = EvaluasiLembar(
@@ -3245,8 +3132,7 @@ else:
             nama_peserta=nama_man_bersih,
             nis_nisn=nis_man_bersih,
             ringkasan_umum=ringkasan_manual.strip() or "Penilaian diinput secara manual.",
-            kata_motivasi=motiv_man,
-            pantun_nilai=pantun_man,
+            pantun_nilai=komentar_man,
             detail_soal=detail_manual,
             total_poin_didapat=tot_didapat,
             total_poin_maksimal=tot_maks,
@@ -3315,7 +3201,7 @@ with st.expander("➕ Tambah Peserta Manual / Susulan ke Rekap", expanded=False)
             nilai_s_bulat = int(round((float(add_poin) / total_bobot_diatur) * 100)) if total_bobot_diatur > 0 else 0
             nama_s_bersih = add_nama.strip()
             nis_s_bersih = bersihkan_nis(add_nis)
-            motiv_s, pantun_s = buat_pantun_dan_motivasi_variasi(
+            komentar_s = buat_komentar_nilai_variasi(
                 nilai_s_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"susulan_{nama_s_bersih}_{nis_s_bersih}"
             )
             ev_susulan = EvaluasiLembar(
@@ -3323,8 +3209,7 @@ with st.expander("➕ Tambah Peserta Manual / Susulan ke Rekap", expanded=False)
                 nama_peserta=nama_s_bersih,
                 nis_nisn=nis_s_bersih,
                 ringkasan_umum=add_catatan.strip() or "Peserta susulan / input manual",
-                kata_motivasi=motiv_s,
-                pantun_nilai=pantun_s,
+                pantun_nilai=komentar_s,
                 detail_soal=[HasilNomor.model_validate(x) for x in detail_susulan],
                 total_poin_didapat=float(add_poin),
                 total_poin_maksimal=float(total_bobot_diatur),
@@ -3442,14 +3327,12 @@ if hasil_list:
             nis_bersih_final = bersihkan_nis(nis_edit)
             _, _, idx_absen = cocokkan_ke_absen_lengkap(nama_edit, nis_bersih_final, daftar_absen_rekap)
 
-            motiv_fb_row, pantun_fb_row = buat_pantun_dan_motivasi_variasi(
+            komentar_fb_row = buat_komentar_nilai_variasi(
                 nilai_bulat, gunakan_kkm, kkm_aktif, seed_teks=f"{entry_idx}_{nama_edit}_{nis_bersih_final}"
             )
-            motiv_siswa = str(d.get("kata_motivasi") or "").strip() or motiv_fb_row
-            pantun_siswa = str(d.get("pantun_nilai") or "").strip() or pantun_fb_row
+            komentar_siswa = str(d.get("pantun_nilai") or "").strip() or komentar_fb_row
 
-            st.caption(f"💬 **Kata Motivasi:** {motiv_siswa}")
-            st.caption("🪶 **Pantun Nilai:** " + pantun_siswa.replace("\n", " / "))
+            st.caption("💬 **Komentar / Pantun Nilai:** " + komentar_siswa.replace("\n", " / "))
 
             baris_rekap = {
                 "_idx_absen": idx_absen,
@@ -3460,8 +3343,7 @@ if hasil_list:
             }
             if gunakan_kkm:
                 baris_rekap["Ketuntasan"] = "Tuntas" if nilai_bulat >= kkm_aktif else "Belum Tuntas"
-            baris_rekap["Kata Motivasi"] = motiv_siswa
-            baris_rekap["Pantun Nilai"] = pantun_siswa
+            baris_rekap["Komentar / Pantun"] = komentar_siswa
             baris_rekap["Status Baca"] = "Perlu Cek Tulisan Samar" if ada_samar else "Jelas"
             baris_rekap["Ringkasan Evaluasi"] = d.get("ringkasan_umum", "")
             rekap_rows.append(baris_rekap)
@@ -3480,7 +3362,26 @@ if hasil_list:
         df_rekap.insert(0, "NO.", range(1, len(df_rekap) + 1))
         df_rekap["Nama Peserta"] = df_rekap["Nama Peserta"].fillna("").astype(str).str.upper()
         df_rekap["NIS/NISN"] = df_rekap["NIS/NISN"].fillna("-").astype(str)
-        st.dataframe(df_rekap, use_container_width=True, hide_index=True)
+
+        konfig_kolom_rekap = {
+            "NO.": st.column_config.NumberColumn("NO.", width="small"),
+            "NIS/NISN": st.column_config.TextColumn("NIS/NISN", width="medium"),
+            "Nama Peserta": st.column_config.TextColumn("Nama Peserta", width="medium"),
+            "Total Poin": st.column_config.TextColumn("Total Poin", width="small"),
+            "Nilai (0-100)": st.column_config.NumberColumn("Nilai (0-100)", width="small"),
+            "Komentar / Pantun": st.column_config.TextColumn("Komentar / Pantun", width="large"),
+            "Status Baca": st.column_config.TextColumn("Status Baca", width="medium"),
+            "Ringkasan Evaluasi": st.column_config.TextColumn("Ringkasan Evaluasi", width="large"),
+        }
+        if gunakan_kkm:
+            konfig_kolom_rekap["Ketuntasan"] = st.column_config.TextColumn("Ketuntasan", width="small")
+
+        st.dataframe(
+            df_rekap,
+            use_container_width=False,
+            hide_index=True,
+            column_config=konfig_kolom_rekap,
+        )
 
         baris_butir = []
         for no_b in range(1, jumlah_soal + 1):
@@ -3671,7 +3572,6 @@ with st.container(border=True):
 
                 with st.container(key=unique_row_key):
                     c1, c2, c3, c4, c5, c6, c7 = st.columns([1.45, 2.55, 0.95, 1.05, 1.45, 0.95, 1.45])
-                    ...
                     with c1:
                         st.markdown(f"<div class='arsip-cell-txt'>{a.get('disimpan_pada', '-')}</div>", unsafe_allow_html=True)
                     with c2:
